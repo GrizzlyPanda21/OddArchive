@@ -1,7 +1,8 @@
 {
  "nonce": "my0ijdthmulqdh",
  "state": "working",
- "message": "Sending the video to TikTok...",
- "time": 1798053383,
- "tag": "video-20261223-1736"
+ "message": "Uploaded. TikTok is processing it (this can take a few minutes)...",
+ "time": 1798053388,
+ "tag": "video-20261223-1736",
+ "publish_id": "v_pub_file~v2-1.7722580442214352909"
 }
