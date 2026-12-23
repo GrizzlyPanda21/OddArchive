@@ -5,13 +5,21 @@ rewrites what those articles say into short punchy slides; every number in
 the script must appear in the source text, or the story is rejected and the
 next candidate is tried.
 
-Writes: out/story.json (for render.py), out/caption.txt, out/meta.json
+Pictures: every slide gets its own picture. Claude matches slides to the
+freely licensed images on the story's Wikipedia articles, or names a Wikimedia
+Commons search. Only if no real picture fits, and REPLICATE_API_TOKEN is set,
+an AI illustration is drawn (FLUX schnell, about $0.003 each) and the caption
+says so.
+
+Writes: out/story.json (for narrate.py / render.py), out/caption.txt,
+out/meta.json, out/img_*.jpg
 """
 import datetime as dt
 import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -60,6 +68,7 @@ def candidates(events, posted):
         seen.add(key)
         out.append({"id": len(out), "year": e["year"], "event": e.get("text", ""),
                     "article": key,
+                    "pages": [p.get("titles", {}).get("canonical") or p.get("title", "") for p in pages[:3]],
                     "extracts": [p.get("extract", "")[:700] for p in pages[:2]],
                     "image": (main.get("originalimage") or main.get("thumbnail") or {}).get("source"),
                     "url": main.get("content_urls", {}).get("desktop", {}).get("page", "")})
@@ -131,26 +140,146 @@ def valid(script, cand):
     return True, None
 
 
-def image_credit(image_url):
-    """Return (url, credit) if the image is freely licensed on Commons, else (None, None)."""
-    if not image_url:
-        return None, None
-    name = urllib.parse.unquote(image_url.split("/")[-1])
-    name = re.sub(r"^\d+px-", "", name)
-    q = ("https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo"
-         "&iiprop=extmetadata|url&iiurlwidth=1600&titles=" + urllib.parse.quote("File:" + name))
+COMMONS = "https://commons.wikimedia.org/w/api.php"
+SKIP_FILE = re.compile(r"(logo|icon|flag|coat[_ ]of[_ ]arms|seal[_ ]of|signature|map[_ ]|locator|"
+                       r"symbol|emblem|commons-|wiki|edit-clear|question_book|ambox|portal)", re.I)
+
+
+def clean_html(v):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", v or "")).strip()
+
+
+def file_info(titles):
+    """imageinfo for up to 50 File: titles -> list of usable, freely licensed images."""
+    out = []
+    for i in range(0, len(titles), 40):
+        q = COMMONS + "?" + urllib.parse.urlencode({
+            "action": "query", "format": "json", "prop": "imageinfo",
+            "iiprop": "extmetadata|url|size|mime", "iiurlwidth": 1600,
+            "titles": "|".join(titles[i:i + 40])})
+        try:
+            pages = get_json(q)["query"]["pages"]
+        except Exception as e:
+            print("commons lookup failed:", e)
+            continue
+        for pg in pages.values():
+            ii = (pg.get("imageinfo") or [None])[0]
+            if not ii or ii.get("mime") not in ("image/jpeg", "image/png", "image/tiff", "image/webp"):
+                continue
+            if min(ii.get("width", 0), ii.get("height", 0)) < 450:
+                continue
+            meta = ii.get("extmetadata", {})
+            lic = clean_html(meta.get("LicenseShortName", {}).get("value", ""))
+            if not any(f in lic.lower() for f in FREE_LICENSES):
+                continue
+            if "nc" in lic.lower().replace("-", " ").split() or "nd" in lic.lower().replace("-", " ").split():
+                continue
+            artist = clean_html(meta.get("Artist", {}).get("value", "")) or "Unknown"
+            out.append({"file": pg["title"], "url": ii.get("thumburl") or ii.get("url"),
+                        "desc": clean_html(meta.get("ImageDescription", {}).get("value", ""))[:160],
+                        "credit": f"{artist[:40]} / Wikimedia Commons ({lic})"})
+    return out
+
+
+def article_images(titles):
+    files = []
+    for t in titles:
+        if not t:
+            continue
+        q = ("https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query", "format": "json", "prop": "images", "imlimit": 40, "titles": t.replace("_", " ")}))
+        try:
+            for pg in get_json(q)["query"]["pages"].values():
+                for im in pg.get("images", []):
+                    f = im["title"]
+                    if f not in files and not SKIP_FILE.search(f) and not f.lower().endswith((".svg", ".gif", ".ogg", ".webm", ".pdf")):
+                        files.append(f)
+        except Exception as e:
+            print("article images failed for", t, e)
+    return file_info(files[:60])
+
+
+def commons_search(query, exclude):
+    q = COMMONS + "?" + urllib.parse.urlencode({
+        "action": "query", "format": "json", "list": "search", "srnamespace": 6, "srlimit": 8,
+        "srsearch": f"{query} filetype:bitmap"})
     try:
-        pages = get_json(q)["query"]["pages"]
-        info = next(iter(pages.values()))["imageinfo"][0]
-    except Exception:
-        return None, None  # not on Commons (e.g. non-free Wikipedia upload): don't use it
-    meta = info.get("extmetadata", {})
-    lic = (meta.get("LicenseShortName", {}).get("value", "") or "").lower()
-    if not any(lic.startswith(f) or f in lic for f in FREE_LICENSES):
-        return None, None
-    artist = re.sub(r"<[^>]+>", "", meta.get("Artist", {}).get("value", "") or "Unknown").strip()
-    credit = f"Image: {artist[:40]} / Wikimedia Commons ({meta.get('LicenseShortName', {}).get('value', '')})"
-    return info.get("thumburl") or info.get("url"), credit
+        hits = [h["title"] for h in get_json(q)["query"]["search"]]
+    except Exception as e:
+        print("commons search failed:", e)
+        return None
+    for im in file_info([h for h in hits if not SKIP_FILE.search(h)]):
+        if im["file"] not in exclude:
+            return im
+    return None
+
+
+VISUAL_PROMPT = """You are picking pictures for a short history video. Each slide below is shown over one picture for 3-5 seconds.
+
+For EVERY slide return:
+- "image": the number of the picture from PICTURES that clearly shows what the slide is about, or null. Only choose a picture whose file name or description really matches (the right person, place, object or event). Avoid using the same picture on two slides in a row.
+- "search": if "image" is null, 2-5 words to search Wikimedia Commons for a real photo or painting of the slide's subject (e.g. "Steelers 1972 Three Rivers Stadium"), or null if a real picture is unlikely to exist.
+- "art": a vivid one-sentence scene description for an illustrator, in case no real picture is found. Describe the scene, setting and era; no text, no logos, no real people's faces up close.
+
+STORY ({year}): {article}
+SLIDES:
+{slides}
+
+PICTURES:
+{pictures}
+
+Return ONLY JSON: {{"slides":[{{"image": 0, "search": null, "art": "..."}}, ...]}} with exactly {n} entries."""
+
+
+def ask_visuals(cand, slides, pics):
+    key = os.environ["ANTHROPIC_API_KEY"]
+    prompt = VISUAL_PROMPT.format(
+        year=cand["year"], article=cand["article"].replace("_", " "), n=len(slides),
+        slides="\n".join(f"{i}. {t}" for i, t in enumerate(slides)),
+        pictures="\n".join(f"{i}. {p['file'][5:]} :: {p['desc']}" for i, p in enumerate(pics)) or "(none)")
+    body = json.dumps({"model": MODEL, "max_tokens": 4000,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    try:
+        res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
+            "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        text = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+        plan = json.loads(re.search(r"\{.*\}", text, re.S).group(0))["slides"]
+    except Exception as e:
+        print("visual plan failed:", e)
+        plan = []
+    plan = (plan + [{}] * len(slides))[:len(slides)]
+    return [p if isinstance(p, dict) else {} for p in plan]
+
+
+ART_STYLE = ("vintage archival illustration, painterly, muted warm colors, film grain, dramatic light, "
+             "vertical composition, historically accurate details, no text, no words, no letters")
+
+
+def ai_art(prompt, path):
+    tok = os.environ.get("REPLICATE_API_TOKEN")
+    if not tok:
+        return False
+    model = os.environ.get("ART_MODEL", "black-forest-labs/flux-schnell")
+    body = json.dumps({"input": {"prompt": f"{prompt}. {ART_STYLE}", "aspect_ratio": "9:16",
+                                 "output_format": "jpg", "num_outputs": 1, "go_fast": True}}).encode()
+    try:
+        res = get_json(f"https://api.replicate.com/v1/models/{model}/predictions", data=body, headers={
+            "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "Prefer": "wait=60"})
+        for _ in range(30):
+            if res.get("status") in ("succeeded", "failed", "canceled"):
+                break
+            time.sleep(2)
+            res = get_json(res["urls"]["get"], headers={"Authorization": f"Bearer {tok}"})
+        outp = res.get("output")
+        url = outp[0] if isinstance(outp, list) else outp
+        if res.get("status") != "succeeded" or not url:
+            print("AI art failed:", res.get("status"), res.get("error"))
+            return False
+        download(url, path)
+        return True
+    except Exception as e:
+        print("AI art failed:", e)
+        return False
 
 
 def download(url, path):
@@ -159,8 +288,46 @@ def download(url, path):
         f.write(r.read())
 
 
-def seconds_for(text):
-    return round(max(2.4, min(5.0, 0.95 + len(text.split()) * 0.27)), 2)
+def pick_pictures(cand, slides):
+    """One picture per slide: article photo > Commons search > AI art > reuse."""
+    pics = article_images(cand.get("pages") or [cand["article"]])
+    print(f"{len(pics)} freely licensed pictures on the articles")
+    plan = ask_visuals(cand, slides, pics)
+    chosen, used = [], set()
+    for i, (text, p) in enumerate(zip(slides, plan)):
+        path = f"{OUT}/img_{i}.jpg"
+        pic = None
+        n = p.get("image")
+        if isinstance(n, int) and 0 <= n < len(pics) and (not chosen or chosen[-1].get("file") != pics[n]["file"]):
+            pic = pics[n]
+        if not pic and p.get("search"):
+            pic = commons_search(p["search"], used)
+        if pic:
+            try:
+                download(pic["url"], path)
+                used.add(pic["file"])
+                chosen.append({"path": path, "kind": "photo", "file": pic["file"], "credit": pic["credit"]})
+                continue
+            except Exception as e:
+                print("download failed:", e)
+        art = p.get("art") or f"A scene from {cand['year']}: {text}"
+        if ai_art(art, path):
+            chosen.append({"path": path, "kind": "art", "credit": "AI illustration"})
+            continue
+        # nothing new: reuse an unused article picture, else the previous slide's picture
+        spare = next((q for q in pics if q["file"] not in used), None)
+        if spare:
+            try:
+                download(spare["url"], path)
+                used.add(spare["file"])
+                chosen.append({"path": path, "kind": "photo", "file": spare["file"], "credit": spare["credit"]})
+                continue
+            except Exception:
+                pass
+        chosen.append(dict(chosen[-1]) if chosen else {"path": None, "kind": "none", "credit": ""})
+    kinds = [c["kind"] for c in chosen]
+    print("pictures:", ", ".join(kinds))
+    return chosen
 
 
 def main():
@@ -191,28 +358,31 @@ def main():
         if not ok:
             print(f"Rejected '{cand['article']}': {why}")
             continue
-        img_url, credit = image_credit(cand["image"])
-        bg = None
-        if img_url:
-            try:
-                download(img_url, f"{OUT}/bg.jpg")
-                bg = f"{OUT}/bg.jpg"
-            except Exception as e:
-                print("image download failed:", e)
-        slides = sc["slides"] + ["Follow for more of history's strangest moments."]
+        outro = "Follow for more of history's strangest moments."
+        slides = sc["slides"] + [outro]
+        pictures = pick_pictures(cand, sc["slides"])
+        pictures.append(dict(pictures[0]))  # outro goes back to the opening picture
         story = {"date_label": sc.get("date_label", str(cand["year"])),
-                 "slides": [{"text": s, "seconds": seconds_for(s)} for s in slides],
-                 "credit": credit or ""}
+                 "slides": [{"text": t, "image": pc["path"], "kind": pc["kind"],
+                             "credit": ("Photo: " + pc["credit"]) if pc["kind"] == "photo" else pc["credit"]}
+                            for t, pc in zip(slides, pictures)]}
         caption = sc["caption"].strip()
         caption += f"\n\nSource: Wikipedia, \"{cand['article'].replace('_', ' ')}\"."
-        if credit:
-            caption += f"\n{credit}"
+        credits = []
+        for pc in pictures:
+            if pc["kind"] == "photo" and pc["credit"] not in credits:
+                credits.append(pc["credit"])
+        if credits:
+            caption += "\nImages: " + "; ".join(credits)[:900]
+        if any(pc["kind"] == "art" for pc in pictures):
+            caption += "\nSome illustrations are AI-generated."
         caption += "\nNarration: AI voice."
         json.dump(story, open(f"{OUT}/story.json", "w"), indent=2)
         open(f"{OUT}/caption.txt", "w").write(caption)
-        open(f"{OUT}/narration.txt", "w").write("\n".join(slides[:-1]) + "\nFollow for more of history's strangest moments.")
+        open(f"{OUT}/narration.txt", "w").write("\n".join(slides))
         json.dump({"article": cand["article"], "url": cand["url"], "year": cand["year"],
-                   "date": day.isoformat(), "background": bg}, open(f"{OUT}/meta.json", "w"), indent=2)
+                   "date": day.isoformat(), "pictures": [pc["kind"] for pc in pictures]},
+                  open(f"{OUT}/meta.json", "w"), indent=2)
         posted.append(cand["article"])
         json.dump(posted[-2000:], open(STATE, "w"), indent=0)
         print(f"Picked: {cand['article']} ({cand['year']})")
