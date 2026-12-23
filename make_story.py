@@ -76,16 +76,19 @@ def candidates(events, posted):
     return out[:30]
 
 
-PROMPT = """You write scripts for "The Odd Archive", a faceless TikTok/Instagram page about history's weirdest true moments.
+PROMPT = """You write scripts for "The Odd Archive", a faceless TikTok/Instagram page about history's weirdest true moments. Your videos must be FUN, CATCHY and impossible to scroll past, while staying 100% true.
 
-Below are today's "on this day" events with their Wikipedia text. Rank them by how surprising, funny or bizarre they are to a general audience (avoid grim, violent, political or tragic stories). Then write scripts for your TOP 3 choices.
+Below are today's "on this day" events with their Wikipedia text. Pick the ones with the biggest "wait, WHAT?" factor: absurd, funny, surprising, oddly specific or hard to believe (skip grim, violent, political or tragic stories). Write scripts for your TOP 3.
 
-Rules for each script:
-- Use ONLY facts stated in that event's text. No outside facts, no guesses. Keep every number exactly as written in the source.
-- 6 or 7 slides. Slide 1 is a hook under 12 words that makes people stop scrolling. Slides 2-6 tell the story in plain words, 8-18 words each. Last slide is a short payoff or twist (not "follow").
-- No emojis in slides. No exaggeration beyond the source.
+How to write each script (it is read aloud by an upbeat narrator over pictures):
+- 6 or 7 slides, one idea per slide, written for the ear: short punchy sentences, contractions, everyday words, like telling a friend the wildest thing you just learned.
+- Slide 1 = THE HOOK, under 10 words. Open a curiosity gap or make a bold, true claim that sounds fake. Never start with "On this day" or a date. Good hooks: "Australia once declared war on birds. The birds won." / "This man got paid to eat a bicycle."
+- Slides 2-5 (8-16 words each) build the story with momentum. Use open loops and turns like "But here's the weird part.", "It gets stranger.", "And then...". Keep the year in the story early so viewers know when it happened. Light, playful humor is great; it must come from how you tell it, never from made-up details.
+- Second-to-last slide = the twist or payoff, the most surprising fact.
+- Last slide = a short punchline, wry observation or question that makes people want to comment (not "follow").
+- Use ONLY facts stated in that event's text. No outside facts, no guesses, no exaggeration beyond the source. Keep every number exactly as written in the source. No emojis, no hashtags, no parentheses or abbreviations in slides.
 - date_label: month and year, e.g. "DEC 1903".
-- caption: 1-2 sentences + a question to drive comments + 5 hashtags (#history #weirdhistory #historyfacts plus 2 specific ones).
+- caption: first line is a punchy hook or question (under 12 words), then one sentence of context, then a question that sparks debate in the comments, then 5 hashtags (#history #weirdhistory #historyfacts plus 2 specific ones).
 
 Return ONLY JSON: {"scripts":[{"id": <event id>, "date_label": "...", "slides": ["...", ...], "caption": "..."}, ...]}
 
@@ -411,7 +414,7 @@ def main():
         if not ok:
             print(f"Rejected '{cand['article']}': {why}")
             continue
-        outro = "Follow for more of history's strangest moments."
+        outro = "Follow for more history that sounds fake, but isn't."
         slides = sc["slides"] + [outro]
         pictures = pick_pictures(cand, sc["slides"])
         pictures.append(dict(pictures[0]))  # outro goes back to the opening picture
