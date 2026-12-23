@@ -130,6 +130,22 @@ def do_info(nonce):
         raise
 
 
+def mp4_duration(path):
+    """Length in seconds from the MP4 'mvhd' box (no ffprobe needed)."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    i = data.find(b"mvhd")
+    if i < 0:
+        return 0.0
+    ver = data[i + 4]
+    if ver == 1:
+        scale, length = struct.unpack(">IQ", data[i + 24:i + 36])
+    else:
+        scale, length = struct.unpack(">II", data[i + 16:i + 24])
+    return length / scale if scale else 0.0
+
+
 def chunks(size):
     """TikTok FILE_UPLOAD rules: chunks of 5-64 MB, the last one may hold the
     remainder (up to 128 MB); files under 5 MB go in one chunk."""
@@ -164,8 +180,7 @@ def do_post(nonce, req):
     size = os.path.getsize(path)
 
     max_sec = info.get("max_video_post_duration_sec")
-    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                "-of", "csv=p=0", path], capture_output=True, text=True).stdout or 0)
+    dur = mp4_duration(path)
     if max_sec and dur > max_sec:
         raise RuntimeError(f"The video is {dur:.0f}s; this account allows up to {max_sec}s.")
 
