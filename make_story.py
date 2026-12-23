@@ -64,6 +64,7 @@ OCCULT_SEARCHES = [
 # Grim history is welcome (told respectfully). Only these topics are skipped,
 # because TikTok and Instagram suppress them heavily.
 AVOID = re.compile(r"\b(rape|raped|sexual (?:assault|abuse)|suicides?|child abuse|paedophil|pedophil)\b", re.I)
+ART_SHARE = float(os.environ.get("ART_SHARE", "0.7"))  # share of slides drawn as cartoon art
 QUEUE = "state/queue.json"   # later parts of a multi-part story, posted in the next slots
 MAX_SLIDES = 14              # about 80 seconds of narration
 
@@ -341,9 +342,9 @@ def commons_search(query, exclude):
 
 VISUAL_PROMPT = """You are picking pictures for a short history video. Each slide below is shown over one picture for 3-5 seconds.
 
-The video mixes REAL archive pictures with painted AI ILLUSTRATIONS, roughly half and half:
+The video mixes REAL archive pictures with modern cartoon AI ILLUSTRATIONS, mostly illustrations (about 70%):
 - Use a real picture ("use": "photo") when the slide is about a real person, place, building or object and a matching picture exists in PICTURES (or is likely on Wikimedia Commons).
-- Use an illustration ("use": "art") for dramatic moments, actions and scenes no camera caught, or anything without a matching real picture. Aim for about half the slides as art, and never more than two real photos in a row.
+- Use an illustration ("use": "art") for dramatic moments, actions and scenes no camera caught, or anything without a matching real picture. Aim for about 70% of the slides as art; use real pictures mainly for the key real person, place or object.
 
 For EVERY slide return:
 - "use": "photo" or "art".
@@ -381,8 +382,12 @@ def ask_visuals(cand, slides, pics):
     return [p if isinstance(p, dict) else {} for p in plan]
 
 
-ART_STYLE = ("vintage archival illustration, painterly, muted warm colors, film grain, dramatic light, "
-             "vertical composition, historically accurate details, no text, no words, no letters")
+ART_STYLE = ("modern 2D cartoon illustration, bold clean outlines, vibrant saturated colors, expressive characters, "
+             "dynamic composition, cinematic lighting, trendy animated-series style, eye-catching, "
+             "historically accurate costumes and setting, vertical composition, no text, no words, no letters")
+ART_STYLE_DARK = ("modern 2D cartoon illustration, spooky and eerie, bold clean outlines, moody purples, teals and "
+                  "glowing highlights, fog and shadows, stylish animated-series look, eye-catching, "
+                  "historically accurate setting, vertical composition, no gore, no text, no words, no letters")
 
 
 def ai_art(prompt, path):
@@ -390,7 +395,8 @@ def ai_art(prompt, path):
     if not tok:
         return False
     model = os.environ.get("ART_MODEL", "black-forest-labs/flux-schnell")
-    body = json.dumps({"input": {"prompt": f"{prompt}. {ART_STYLE}", "aspect_ratio": "9:16",
+    style = ART_STYLE_DARK if THEME == "occult" else ART_STYLE
+    body = json.dumps({"input": {"prompt": f"{prompt}. {style}", "aspect_ratio": "9:16",
                                  "output_format": "jpg", "num_outputs": 1, "go_fast": True}}).encode()
     try:
         res = None
@@ -429,12 +435,12 @@ def download(url, path):
 
 
 def balance_mix(plan):
-    """Keep the photo/art mix near half and half, whatever Claude returned."""
+    """Keep the photo/art mix near ART_SHARE, whatever Claude returned."""
     n = len(plan)
     for p in plan:
         if p.get("use") not in ("photo", "art"):
             p["use"] = "photo" if isinstance(p.get("image"), int) else "art"
-    target = max(1, round(n * 0.5))
+    target = max(1, round(n * ART_SHARE))
     arts = [i for i, p in enumerate(plan) if p["use"] == "art"]
     # too few illustrations: turn photo slides without a matched picture into art first
     spread = list(range(0, n, 2)) + list(range(1, n, 2))  # every other slide first
