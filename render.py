@@ -1,24 +1,26 @@
-"""Render a vertical (1080x1920) faceless 'weird history' short.
+"""Render a vertical (1080x1920) 'weird history' short with moving pictures.
 
-Usage: python render.py story.json out.mp4 [background.jpg] [voice.wav]
+Usage: python render.py story.json out.mp4 [voice.wav]
 
-story.json:
+story.json (written by make_story.py, timed by narrate.py):
 {
-  "date_label": "NOV 1932",          # small label at the top
-  "slides": [                         # 4-8 short lines, first one is the hook
-    {"text": "In 1932, Australia declared war on birds.", "seconds": 3.2},
+  "date_label": "DEC 1972",
+  "slides": [
+    {"text": "...", "image": "out/img_0.jpg", "kind": "photo|art|none",
+     "credit": "Photo: ...", "start": 0.15, "end": 3.4,
+     "words": [{"w": "In", "t0": 0.15, "t1": 0.3}, ...]},
     ...
-  ],
-  "credit": "Photo: Wikimedia Commons"   # optional, small text at the bottom
+  ]
 }
 
-Visual style: dark sepia archive look, slow push-in on the background,
-film grain, vignette, big caption cards that fade between slides.
-If no background image is given, a procedural aged-paper texture is used.
-If a voice file is given it becomes the soundtrack and slide timings are
-stretched to fit it.
+Look: every slide has its own picture with a slow documentary-style move
+(zoom in/out or pan across), crossfades between pictures, a warm film grade
+and grain, and big captions that show a few words at a time, with the word
+being spoken lit up in gold. The hook slide gets a stamped date badge.
 """
 import json
+import math
+import os
 import subprocess
 import sys
 
@@ -26,25 +28,24 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-import os
-
 W, H, FPS = 1080, 1920, 30
 _FD = os.environ.get("FONT_DIR", "fonts")
 FONT_HEAD = [f"{_FD}/Anton-Regular.ttf",
              "/usr/share/fonts/truetype/google-fonts/ofl/anton/Anton-Regular.ttf",
              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
-FONT_BODY_CANDIDATES = [
-    f"{_FD}/CrimsonText-Bold.ttf",
-    "/usr/share/fonts/truetype/google-fonts/ofl/crimsontext/CrimsonText-Bold.ttf",
-    "/usr/share/fonts/truetype/google-fonts/ofl/crimsontext/CrimsonText-SemiBold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-]
+FONT_BODY = [f"{_FD}/CrimsonText-Bold.ttf",
+             "/usr/share/fonts/truetype/google-fonts/ofl/crimsontext/CrimsonText-Bold.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"]
 GOLD = (233, 196, 120)
-CREAM = (246, 236, 214)
+CREAM = (250, 242, 225)
+XFADE = 0.45            # seconds of crossfade between pictures
+CAP_Y = 1250            # caption block centre
+CAP_H = 420             # caption region height
+MAX_CHUNK_CHARS = 24    # words shown together
 
 
 def font(paths, size):
-    for p in ([paths] if isinstance(paths, str) else paths):
+    for p in paths:
         try:
             return ImageFont.truetype(p, size)
         except OSError:
@@ -52,199 +53,354 @@ def font(paths, size):
     return ImageFont.load_default()
 
 
+# ---------------------------------------------------------------- pictures
 def paper_texture(w, h, seed=7):
-    """Aged dark paper: low-frequency blotches + fibres, sepia toned."""
     rng = np.random.default_rng(seed)
-    small = rng.random((h // 24, w // 24)).astype(np.float32)
-    base = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+    base = cv2.resize(rng.random((h // 24, w // 24)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
     mid = cv2.resize(rng.random((h // 6, w // 6)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
-    lum = 0.55 * base + 0.25 * mid + 0.2
-    lum = cv2.GaussianBlur(lum, (0, 0), 3)
-    lum = np.clip(lum, 0, 1)
-    b = (18 + 40 * lum).astype(np.uint8)
-    g = (24 + 52 * lum).astype(np.uint8)
-    r = (32 + 66 * lum).astype(np.uint8)
-    return cv2.merge([b, g, r])
+    lum = np.clip(cv2.GaussianBlur(0.55 * base + 0.25 * mid + 0.2, (0, 0), 3), 0, 1)
+    return cv2.merge([(18 + 40 * lum).astype(np.uint8), (24 + 52 * lum).astype(np.uint8),
+                      (32 + 66 * lum).astype(np.uint8)])
 
 
-def sepia_cover(img_bgr, w, h):
-    """Crop-to-fill, then sepia + darken so captions stay readable."""
-    ih, iw = img_bgr.shape[:2]
-    s = max(w / iw, h / ih)
-    img = cv2.resize(img_bgr, (int(iw * s + 1), int(ih * s + 1)), interpolation=cv2.INTER_AREA)
-    y0 = (img.shape[0] - h) // 2
-    x0 = (img.shape[1] - w) // 2
-    img = img[y0:y0 + h, x0:x0 + w]
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    lut_b = np.clip(np.arange(256) * 0.42, 0, 255).astype(np.uint8)
-    lut_g = np.clip(np.arange(256) * 0.54, 0, 255).astype(np.uint8)
-    lut_r = np.clip(np.arange(256) * 0.66, 0, 255).astype(np.uint8)
-    return cv2.merge([cv2.LUT(gray, lut_b), cv2.LUT(gray, lut_g), cv2.LUT(gray, lut_r)])
+def grade(img):
+    """Warm documentary grade: gentle contrast, lifted blacks, warm tint.
+    Black-and-white photos get a sepia tone."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    if hsv[:, :, 1].mean() < 28:  # essentially monochrome
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        g = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(8, 8)).apply(g)
+        lut = [np.clip(18 + np.arange(256) * k, 0, 255).astype(np.uint8) for k in (0.74, 0.86, 0.98)]
+        return cv2.merge([cv2.LUT(g, lut[0]), cv2.LUT(g, lut[1]), cv2.LUT(g, lut[2])])
+    x = np.arange(256, dtype=np.float32) / 255
+    curve = 0.06 + 0.9 * (x + 0.12 * np.sin(2 * math.pi * x) * (1 - x))  # soft S, lifted blacks
+    luts = [np.clip(255 * curve * k, 0, 255).astype(np.uint8) for k in (0.9, 0.97, 1.05)]
+    b, g, r = cv2.split(img)
+    return cv2.merge([cv2.LUT(b, luts[0]), cv2.LUT(g, luts[1]), cv2.LUT(r, luts[2])])
 
 
-def vignette(w, h):
-    y, x = np.ogrid[:h, :w]
-    d = np.sqrt(((x - w / 2) / (w / 2)) ** 2 + ((y - h / 2) / (h / 2)) ** 2)
-    v = np.clip(1.15 - 0.55 * d ** 1.6, 0.25, 1.0)
-    return (v * 255).astype(np.uint8)
+def load_picture(path):
+    img = cv2.imread(path) if path else None
+    if img is None:
+        return paper_texture(W, H), "paper"
+    ih, iw = img.shape[:2]
+    # big enough for a 1.18x move at full resolution
+    s = max(W * 1.18 / iw, H * 1.18 / ih)
+    img = cv2.resize(img, (int(iw * s + 1), int(ih * s + 1)),
+                     interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+    return grade(img), "pic"
 
 
-def wrap(draw, text, fnt, max_w):
-    words, lines, cur = text.split(), [], ""
-    for wd in words:
-        t = (cur + " " + wd).strip()
-        if draw.textlength(t, font=fnt) <= max_w:
-            cur = t
+MOVES = ["in", "pan", "out", "pan", "in_up", "pan"]
+
+
+def move_matrix(img, move, p):
+    """Affine matrix mapping the picture to the frame at progress p (0..1)."""
+    ih, iw = img.shape[:2]
+    e = p * p * (3 - 2 * p)  # ease in/out
+    cover = max(W / iw, H / ih)
+    if move == "in":
+        z, cx, cy = 1.04 + 0.12 * e, 0.5, 0.48
+    elif move == "out":
+        z, cx, cy = 1.16 - 0.12 * e, 0.5, 0.5
+    elif move == "in_up":
+        z, cx, cy = 1.05 + 0.10 * e, 0.5, 0.56 - 0.1 * e
+    else:  # pan along the long side of the picture
+        z = 1.06
+        span_x = 1 - W / (iw * cover * z)
+        span_y = 1 - H / (ih * cover * z)
+        if span_x >= span_y:
+            cx, cy = 0.5 + (e - 0.5) * span_x * 0.95, 0.5
         else:
-            if cur:
-                lines.append(cur)
-            cur = wd
-    if cur:
-        lines.append(cur)
-    return lines
+            cx, cy = 0.5, 0.5 + (0.5 - e) * span_y * 0.95
+    sc = cover * z
+    # keep the crop inside the picture
+    half_w, half_h = W / (2 * sc), H / (2 * sc)
+    px = min(max(cx * iw, half_w), iw - half_w)
+    py = min(max(cy * ih, half_h), ih - half_h)
+    return np.float32([[sc, 0, W / 2 - sc * px], [0, sc, H / 2 - sc * py]])
 
 
-def caption_layer(text, is_hook, date_label, idx, total):
-    """RGBA layer with the caption card for one slide."""
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+# ---------------------------------------------------------------- overlays
+def shade_mask():
+    """Vignette + dark band behind the captions + top darkening, as multipliers."""
+    y, x = np.ogrid[:H, :W]
+    d = np.sqrt(((x - W / 2) / (W / 2)) ** 2 + ((y - H / 2) / (H / 2)) ** 2)
+    v = np.clip(1.12 - 0.42 * d ** 1.8, 0.3, 1.0)
+    band = 1 - 0.55 * np.exp(-((y - CAP_Y) / 330.0) ** 2)
+    top = 1 - 0.45 * np.clip(1 - y / 330.0, 0, 1)
+    bottom = 1 - 0.5 * np.clip((y - (H - 260)) / 260.0, 0, 1)
+    m = (v * band * top * bottom * 255).astype(np.uint8)
+    return cv2.merge([m, m, m])
+
+
+def rgba_to_bgr_alpha(layer):
+    arr = np.array(layer)
+    return cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR).astype(np.float32), arr[:, :, 3:4].astype(np.float32) / 255
+
+
+def header_layer(date_label):
+    layer = Image.new("RGBA", (W, 260), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    max_w = W - 170
-    if is_hook:
-        size = 104
-        fnt = font(FONT_HEAD, size)
-        lines = wrap(d, text.upper(), fnt, max_w)
-        while len(lines) > 5 and size > 70:
-            size -= 6
-            fnt = font(FONT_HEAD, size)
-            lines = wrap(d, text.upper(), fnt, max_w)
-        lh = int(size * 1.12)
-        color = CREAM
-    else:
-        size = 76
-        fnt = font(FONT_BODY_CANDIDATES, size)
-        lines = wrap(d, text, fnt, max_w)
-        while len(lines) > 6 and size > 56:
-            size -= 4
-            fnt = font(FONT_BODY_CANDIDATES, size)
-            lines = wrap(d, text, fnt, max_w)
-        lh = int(size * 1.22)
-        color = CREAM
-    block_h = lh * len(lines)
-    top = int(H * 0.5 - block_h / 2)
-    # card behind text
-    pad = 48
-    widest = max(d.textlength(l, font=fnt) for l in lines)
-    card = (int(W / 2 - widest / 2 - pad), top - pad, int(W / 2 + widest / 2 + pad), top + block_h + pad - int(size * 0.15))
-    d.rounded_rectangle(card, radius=28, fill=(10, 8, 6, 165))
-    d.rounded_rectangle(card, radius=28, outline=GOLD + (200,), width=3)
-    y = top
-    for l in lines:
-        tw = d.textlength(l, font=fnt)
-        d.text(((W - tw) / 2 + 3, y + 4), l, font=fnt, fill=(0, 0, 0, 200))
-        d.text(((W - tw) / 2, y), l, font=fnt, fill=color + (255,))
-        y += lh
-    # header label
-    small = font(FONT_HEAD, 46)
-    lbl = f"THE ODD ARCHIVE  ·  {date_label}" if date_label else "THE ODD ARCHIVE"
-    tw = d.textlength(lbl, font=small)
-    d.text(((W - tw) / 2, 150), lbl, font=small, fill=GOLD + (235,))
-    d.line([(W / 2 - 120, 222), (W / 2 + 120, 222)], fill=GOLD + (180,), width=3)
-    # progress dots
-    r, gap = 9, 34
-    x0 = W / 2 - (total - 1) * gap / 2
-    for i in range(total):
-        cx = x0 + i * gap
-        fill = GOLD + (255,) if i <= idx else (255, 255, 255, 70)
-        d.ellipse([cx - r, H - 250 - r, cx + r, H - 250 + r], fill=fill)
-    return np.array(layer)
+    f = font(FONT_HEAD, 44)
+    lbl = "THE ODD ARCHIVE"
+    tw = d.textlength(lbl, font=f)
+    d.text(((W - tw) / 2 + 2, 120 + 3), lbl, font=f, fill=(0, 0, 0, 160))
+    d.text(((W - tw) / 2, 120), lbl, font=f, fill=GOLD + (240,))
+    if date_label:
+        f2 = font(FONT_BODY, 40)
+        tw2 = d.textlength(date_label, font=f2)
+        d.text(((W - tw2) / 2, 178), date_label, font=f2, fill=CREAM + (215,))
+    return rgba_to_bgr_alpha(layer)
 
 
-def footer_layer(credit):
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    if credit:
+def credit_layer(text):
+    layer = Image.new("RGBA", (W, 70), (0, 0, 0, 0))
+    if text:
         d = ImageDraw.Draw(layer)
-        f = font(FONT_BODY_CANDIDATES, 30)
-        tw = d.textlength(credit, font=f)
-        d.text(((W - tw) / 2, H - 170), credit, font=f, fill=(255, 255, 255, 150))
-    return np.array(layer)
+        f = font(FONT_BODY, 27)
+        while d.textlength(text, font=f) > W - 80 and len(text) > 20:
+            text = text[:-4] + "…"
+        tw = d.textlength(text, font=f)
+        d.text(((W - tw) / 2, 18), text, font=f, fill=(255, 255, 255, 150))
+    return rgba_to_bgr_alpha(layer)
 
 
+def stamp_layer(date_label):
+    """Red rubber-stamp date badge for the hook slide."""
+    size = 560
+    layer = Image.new("RGBA", (size, 260), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    red = (196, 52, 40, 235)
+    d.rounded_rectangle([12, 12, size - 12, 248], radius=22, outline=red, width=9)
+    d.rounded_rectangle([30, 30, size - 30, 230], radius=14, outline=red, width=3)
+    f = font(FONT_HEAD, 112)
+    t = date_label or "ON THIS DAY"
+    while d.textlength(t, font=f) > size - 90:
+        f = font(FONT_HEAD, f.size - 6)
+    tw = d.textlength(t, font=f)
+    d.text(((size - tw) / 2, 130 - f.size * 0.62), t, font=f, fill=red)
+    layer = layer.rotate(-8, resample=Image.BICUBIC, expand=True)
+    # rough ink texture
+    arr = np.array(layer)
+    rng = np.random.default_rng(5)
+    holes = rng.random(arr.shape[:2]) < 0.12
+    arr[:, :, 3][holes] = (arr[:, :, 3][holes] * 0.35).astype(np.uint8)
+    return cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR).astype(np.float32), arr[:, :, 3:4].astype(np.float32) / 255
+
+
+def chunks(words):
+    """Split a slide's timed words into caption chunks of a few words."""
+    out, cur = [], []
+    for w in words:
+        if cur and (len(" ".join(x["w"] for x in cur + [w])) > MAX_CHUNK_CHARS
+                    or cur[-1]["w"][-1] in ".!?;:"):
+            out.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        out.append(cur)
+    return out
+
+
+class CaptionCache:
+    """Caption images for (chunk, lit word) pairs, drawn once on demand."""
+
+    def __init__(self):
+        self.cache = {}
+
+    def get(self, words, lit, hook):
+        key = (tuple(w["w"] for w in words), lit, hook)
+        if key in self.cache:
+            return self.cache[key]
+        layer = Image.new("RGBA", (W, CAP_H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        size = 112 if hook else 96
+        f = font(FONT_HEAD, size)
+        toks = [w["w"].upper() for w in words]
+        lines = [[]]
+        for i, t in enumerate(toks):
+            trial = " ".join(toks[j] for j in lines[-1] + [i])
+            if lines[-1] and d.textlength(trial, font=f) > W - 120:
+                lines.append([])
+            lines[-1].append(i)
+        while len(lines) > 2 and size > 64:  # shrink if it wraps too much
+            size -= 8
+            f = font(FONT_HEAD, size)
+            lines = [[]]
+            for i, t in enumerate(toks):
+                trial = " ".join(toks[j] for j in lines[-1] + [i])
+                if lines[-1] and d.textlength(trial, font=f) > W - 120:
+                    lines.append([])
+                lines[-1].append(i)
+        lh = int(size * 1.15)
+        y = CAP_H / 2 - lh * len(lines) / 2
+        space = d.textlength(" ", font=f)
+        for ln in lines:
+            widths = [d.textlength(toks[i], font=f) for i in ln]
+            x = (W - (sum(widths) + space * (len(ln) - 1))) / 2
+            for i, wdt in zip(ln, widths):
+                col = GOLD if i == lit else CREAM
+                d.text((x, y), toks[i], font=f, fill=col + (255,),
+                       stroke_width=max(6, size // 14), stroke_fill=(12, 9, 6, 255))
+                x += wdt + space
+            y += lh
+        val = rgba_to_bgr_alpha(layer)
+        self.cache[key] = val
+        return val
+
+
+def blend_region(frame, rgb, alpha, y0, x0=0, opacity=1.0):
+    h, w = rgb.shape[:2]
+    y1, x1 = max(0, y0), max(0, x0)
+    y2, x2 = min(H, y0 + h), min(W, x0 + w)
+    if y2 <= y1 or x2 <= x1:
+        return
+    sr = rgb[y1 - y0:y2 - y0, x1 - x0:x2 - x0]
+    sa = alpha[y1 - y0:y2 - y0, x1 - x0:x2 - x0] * opacity
+    region = frame[y1:y2, x1:x2].astype(np.float32)
+    frame[y1:y2, x1:x2] = (region * (1 - sa) + sr * sa).astype(np.uint8)
+
+
+# ---------------------------------------------------------------- timing
 def audio_duration(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                           "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip()
     return float(out) if out else 0.0
 
 
-def render(story, out_path, bg_path=None, voice_path=None):
+def ensure_timing(story, voice_path):
+    """If narrate.py didn't time the slides (e.g. no voice), estimate it."""
     slides = story["slides"]
-    secs = [float(s.get("seconds", 3.0)) for s in slides]
+    if all("start" in s and "words" in s for s in slides):
+        return
+    t = 0.2
+    for s in slides:
+        n = len(s["text"].split())
+        dur = max(2.2, 0.8 + n * 0.3)
+        s["start"], s["end"] = t, t + dur
+        ws, tt = [], t
+        for w in s["text"].split():
+            d = dur * max(2, len(w)) / max(1, sum(max(2, len(x)) for x in s["text"].split()))
+            ws.append({"w": w, "t0": tt, "t1": tt + d})
+            tt += d
+        s["words"] = ws
+        t += dur + 0.3
+
+
+# ---------------------------------------------------------------- render
+def render(story, out_path, voice_path=None):
+    slides = story["slides"]
+    ensure_timing(story, voice_path)
+    total = slides[-1]["end"] + 0.9
     if voice_path:
-        dur = audio_duration(voice_path)
-        if dur > 0:
-            k = (dur + 0.6) / sum(secs)
-            secs = [s * k for s in secs]
-    total_frames = int(sum(secs) * FPS)
+        total = max(total, audio_duration(voice_path) + 0.4)
+    nframes = int(total * FPS)
 
-    # background, drawn once at 112% so we can push in slowly
-    BW, BH = int(W * 1.12), int(H * 1.12)
-    bg = None
-    if bg_path:
-        img = cv2.imread(bg_path)
-        if img is not None:
-            bg = sepia_cover(img, BW, BH)
-    if bg is None:
-        bg = paper_texture(BW, BH)
-    vig = vignette(W, H)
-    vig3 = cv2.merge([vig, vig, vig])
+    # slide i is on screen from its start (minus half a crossfade) to the next start
+    show = []
+    for i, s in enumerate(slides):
+        a = 0.0 if i == 0 else s["start"] - 0.15
+        b = total if i == len(slides) - 1 else slides[i + 1]["start"] - 0.15
+        show.append((a, b))
 
-    # grain: 6 precomputed frames cycled
+    pics = [load_picture(s.get("image")) for s in slides]
+    moves = [MOVES[i % len(MOVES)] for i in range(len(slides))]
+    shade = shade_mask()
+    head_rgb, head_a = header_layer(story.get("date_label", ""))
+    credits = [credit_layer(s.get("credit", "")) for s in slides]
+    stamp_rgb, stamp_a = stamp_layer(story.get("date_label", ""))
+    caps = CaptionCache()
+    slide_chunks = [chunks(s["words"]) for s in slides]
+
     rng = np.random.default_rng(3)
-    grains = [cv2.resize(rng.normal(0, 5, (H // 2, W // 2)).astype(np.float32), (W, H)).astype(np.int16) for _ in range(6)]
-
-    caps = [caption_layer(s["text"], i == 0, story.get("date_label", ""), i, len(slides)) for i, s in enumerate(slides)]
-    foot = footer_layer(story.get("credit", ""))
-    foot_a = foot[:, :, 3:4].astype(np.float32) / 255
-    foot_rgb = cv2.cvtColor(foot[:, :, :3], cv2.COLOR_RGB2BGR).astype(np.float32)
-
-    cap_rgb = [cv2.cvtColor(c[:, :, :3], cv2.COLOR_RGB2BGR).astype(np.float32) for c in caps]
-    cap_a = [c[:, :, 3:4].astype(np.float32) / 255 for c in caps]
-
-    bounds, t = [], 0
-    for s in secs:
-        bounds.append((int(t * FPS), int((t + s) * FPS)))
-        t += s
+    grains = []
+    for _ in range(6):
+        g = cv2.resize(rng.normal(0, 7, (H // 2, W // 2)).astype(np.float32), (W, H))
+        gp, gn = np.clip(g, 0, 255).astype(np.uint8), np.clip(-g, 0, 255).astype(np.uint8)
+        grains.append((cv2.merge([gp, gp, gp]), cv2.merge([gn, gn, gn])))
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
            "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
     if voice_path:
         cmd += ["-i", voice_path, "-af", "apad", "-c:a", "aac", "-b:a", "160k", "-shortest"]
-    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-maxrate", "6M", "-bufsize", "12M", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", out_path]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "7M", "-bufsize", "14M",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
-    fade = int(0.35 * FPS)
-    for f in range(total_frames):
-        p = f / max(1, total_frames - 1)
-        z = 1.0 + 0.10 * p  # slow push-in
-        cw, ch = int(BW / z), int(BH / z)
-        x0 = (BW - cw) // 2 + int(20 * np.sin(p * 3.1))
-        y0 = (BH - ch) // 2
-        frame = cv2.resize(bg[y0:y0 + ch, x0:x0 + cw], (W, H), interpolation=cv2.INTER_LINEAR)
-        frame = cv2.multiply(frame, vig3, scale=1 / 255)
-        frame = np.clip(frame.astype(np.int16) + grains[f % 6][:, :, None], 0, 255).astype(np.uint8)
-
-        fr = frame.astype(np.float32)
-        last = len(bounds) - 1
-        for i, (a, b) in enumerate(bounds):
-            fade_in = 1.0 if i == 0 else (f - a + fade / 2) / fade
-            fade_out = 1.0 if i == last else (b + fade / 2 - f) / fade
-            alpha = min(1.0, fade_in, fade_out)
-            if alpha <= 0:
+    for f in range(nframes):
+        t = f / FPS
+        # --- pictures (with crossfade)
+        frame = None
+        for i, (a, b) in enumerate(show):
+            if not (a - XFADE / 2 <= t < b + XFADE / 2):
                 continue
-            aa = cap_a[i] * alpha
-            fr = fr * (1 - aa) + cap_rgb[i] * aa
-        fr = fr * (1 - foot_a) + foot_rgb * foot_a
-        proc.stdin.write(fr.astype(np.uint8).tobytes())
+            img, _ = pics[i]
+            p = min(1.0, max(0.0, (t - a + XFADE / 2) / (b - a + XFADE)))
+            layer = cv2.warpAffine(img, move_matrix(img, moves[i], p), (W, H),
+                                   flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+            wgt = 1.0
+            if i > 0 and t < a + XFADE / 2:
+                wgt = (t - (a - XFADE / 2)) / XFADE
+            if frame is None or wgt >= 1.0:
+                frame = layer
+            else:
+                frame = cv2.addWeighted(layer, wgt, frame, 1 - wgt, 0)
+        frame = cv2.multiply(frame, shade, scale=1 / 255)
+        gp, gn = grains[f % 6]
+        frame = cv2.subtract(cv2.add(frame, gp), gn)
+
+        # --- header and progress bar
+        blend_region(frame, head_rgb, head_a, 0)
+        cv2.rectangle(frame, (0, 0), (int(W * t / total), 10), (120, 196, 233), -1)
+
+        # --- which slide is being spoken
+        cur = 0
+        for i, s in enumerate(slides):
+            if t >= s["start"] - 0.15:
+                cur = i
+        s = slides[cur]
+
+        # hook stamp: slams in during the first slide
+        if cur == 0 and t < s["end"] + 0.2:
+            k = min(1.0, max(0.0, (t - 0.1) / 0.22))
+            if k > 0:
+                sc = 1.0 + 0.6 * (1 - k) ** 2
+                sr = cv2.resize(stamp_rgb, None, fx=sc, fy=sc)
+                sa = cv2.resize(stamp_a, None, fx=sc, fy=sc)
+                if sa.ndim == 2:
+                    sa = sa[:, :, None]
+                h2, w2 = sr.shape[:2]
+                fade = min(1.0, (s["end"] + 0.2 - t) / 0.25)
+                blend_region(frame, sr, sa, 470 - h2 // 2, W // 2 - w2 // 2, opacity=min(k * 1.2, 1.0) * fade)
+
+        # captions: the chunk being spoken, current word in gold, small pop-in
+        chs = slide_chunks[cur]
+        ci = 0
+        for j, ch in enumerate(chs):
+            if t >= ch[0]["t0"] - 0.08:
+                ci = j
+        ch = chs[ci]
+        lit = 0
+        for j, w in enumerate(ch):
+            if t >= w["t0"]:
+                lit = j
+        if t > s["end"] + 0.05:
+            lit = -1
+        rgb, alpha = caps.get(ch, lit, cur == 0)
+        age = t - (ch[0]["t0"] - 0.08)
+        pop = 1.0 - 0.12 * max(0.0, 1 - age / 0.12)
+        if pop < 0.999:
+            rgb = cv2.resize(rgb, None, fx=pop, fy=pop)
+            alpha = cv2.resize(alpha, None, fx=pop, fy=pop)[:, :, None]
+        h2, w2 = rgb.shape[:2]
+        blend_region(frame, rgb, alpha, CAP_Y - h2 // 2, (W - w2) // 2, opacity=min(1.0, age / 0.08))
+
+        # credit for the picture on screen
+        c_rgb, c_a = credits[cur]
+        blend_region(frame, c_rgb, c_a, H - 120)
+
+        proc.stdin.write(frame.tobytes())
     proc.stdin.close()
     proc.wait()
     if proc.returncode:
@@ -253,5 +409,4 @@ def render(story, out_path, bg_path=None, voice_path=None):
 
 if __name__ == "__main__":
     story = json.load(open(sys.argv[1]))
-    render(story, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None,
-           sys.argv[4] if len(sys.argv) > 4 else None)
+    render(story, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None)
