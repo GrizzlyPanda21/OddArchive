@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      VOICE: af_bella          # Kokoro voice: af_bella, af_heart, am_puck, am_michael ...
+      VOICE: af_heart          # Kokoro voice: af_bella, af_heart, am_puck, am_michael ...
       VOICE_SPEED: "1.08"
       KOKORO_MODEL: voices/kokoro-v1.0.onnx
       KOKORO_VOICES: voices/voices-v1.0.bin
