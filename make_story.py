@@ -17,6 +17,7 @@ out/meta.json, out/img_*.jpg
 import datetime as dt
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -39,6 +40,26 @@ HIDDEN = re.compile(
     r"first Black|enslaved|abolition|Underground Railroad|Harlem|Tuskegee|Negro League|civil rights|"
     r"Juneteenth|HBCU|Freedmen|Reconstruction|inventor|invented|patent|secret|classified|"
     r"covert|declassified|little-known|forgotten|hidden)", re.I)
+
+# "occult" theme (the late-night After Dark slot): witchcraft, magic, sorcery,
+# curses, events people blamed on the supernatural, and creepy true stories
+# (haunted places, eerie disappearances, unsolved mysteries, chilling crimes). These are rarely tied
+# to today's date, so the slot draws from Wikipedia categories and searches.
+OCCULT_CATEGORIES = [
+    "Witch trials", "Witch trials in England", "Witch trials in Scotland", "Witch trials in Germany",
+    "People executed for witchcraft", "People accused of witchcraft", "Witch hunting", "Witchcraft",
+    "Grimoires", "Curses", "Mass psychogenic illness", "Unexplained disappearances",
+    "Magic (supernatural)", "Alleged cursed objects", "Ghosts", "Folk magic",
+    "Reportedly haunted locations", "Reportedly haunted locations in the United States",
+    "Reportedly haunted locations in the United Kingdom", "Ghost ships", "Unsolved deaths",
+    "Unidentified decedents", "People who disappeared mysteriously", "Mysterious disappearances",
+    "Unexplained phenomena", "Ghost towns", "Body snatching"]
+OCCULT_SEARCHES = [
+    "accused of witchcraft trial", "sorcery trial history", "dancing plague", "cursed object legend",
+    "believed to be bewitched", "witch hunt executed", "unexplained phenomenon history",
+    "alleged supernatural event", "demonic possession case history", "folk magic charm history",
+    "haunted house history", "ghost ship found abandoned", "mysterious disappearance never found",
+    "unsolved death mystery", "creepy unexplained history", "abandoned asylum history"]
 
 # Grim history is welcome (told respectfully). Only these topics are skipped,
 # because TikTok and Instagram suppress them heavily.
@@ -105,6 +126,53 @@ def candidates(events, posted):
     return out[:30]
 
 
+def occult_candidates(posted):
+    """Witchcraft, magic and unexplained-history articles not posted before."""
+    api = "https://en.wikipedia.org/w/api.php?"
+    titles = set()
+    for cat in OCCULT_CATEGORIES:
+        try:
+            r = get_json(api + urllib.parse.urlencode({
+                "action": "query", "format": "json", "list": "categorymembers", "cmtype": "page",
+                "cmlimit": 200, "cmtitle": "Category:" + cat}))
+            titles.update(m["title"] for m in r["query"]["categorymembers"])
+        except Exception as e:
+            print("category failed:", cat, e)
+    for q in OCCULT_SEARCHES:
+        try:
+            r = get_json(api + urllib.parse.urlencode({
+                "action": "query", "format": "json", "list": "search", "srlimit": 20, "srsearch": q}))
+            titles.update(h["title"] for h in r["query"]["search"])
+        except Exception as e:
+            print("search failed:", q, e)
+    seen = set(posted)
+    titles = [t for t in titles if t.replace(" ", "_") not in seen
+              and not t.startswith(("List of", "Timeline of", "Index of", "Outline of"))]
+    random.shuffle(titles)
+    print(f"after-dark theme: {len(titles)} witchcraft/magic/unexplained articles to choose from")
+    out = []
+    for i in range(0, min(len(titles), 80), 20):
+        try:
+            r = get_json(api + urllib.parse.urlencode({
+                "action": "query", "format": "json", "prop": "extracts", "exintro": 1, "explaintext": 1,
+                "exlimit": 20, "redirects": 1, "titles": "|".join(titles[i:i + 20])}))
+        except Exception as e:
+            print("extracts failed:", e)
+            continue
+        for pg in r["query"]["pages"].values():
+            ext = (pg.get("extract") or "").strip()
+            if len(ext) < 250 or AVOID.search(ext) or "may refer to" in ext[:200]:
+                continue
+            m = re.search(r"\b(1[0-9]{3}|[5-9][0-9]{2})\b", ext)
+            key = pg["title"].replace(" ", "_")
+            out.append({"id": len(out), "year": m.group(1) if m else "", "event": pg["title"],
+                        "article": key, "pages": [key], "extracts": [ext[:900]], "image": None,
+                        "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(key)})
+        if len(out) >= 25:
+            break
+    return out[:25]
+
+
 PROMPT = """You write scripts for "The Odd Archive", a faceless TikTok/Instagram page about history's weirdest true moments. Your videos must be FUN, CATCHY and impossible to scroll past, while staying 100% true.
 
 Below are today's "on this day" events with their Wikipedia text. Pick the ones with the biggest "wait, WHAT?" factor: absurd, funny, surprising, oddly specific, shocking or hard to believe. Dark and grim history is fine too (disasters, crimes, wars, strange deaths) when it has a jaw-dropping angle. Write scripts for your TOP 3.
@@ -134,6 +202,12 @@ TODAY IS A "HIDDEN HISTORY" VIDEO. Strongly prefer stories about:
 Frame it as a reveal ("You use this every day. You've never heard her name."). Only call someone Black or African American if the source text says so, and never invent details. If none of today's events fit, pick the oddest story instead.
 """
 
+OCCULT_NOTE = """
+
+TONIGHT IS AN "ODD ARCHIVE AFTER DARK" VIDEO: witchcraft, magic, sorcery, curses, strange rituals, events that people at the time could not explain or blamed on the supernatural, and creepy true stories (haunted places, ghost ships, eerie disappearances, unsolved mysteries, chilling crimes). These stories are NOT tied to today's date (ignore "on this day"); give the year or century when the text has it.
+Tone: eerie, atmospheric, a little spine-tingling, like a campfire story. Tell what people believed and did ("the village was convinced...", "they called it witchcraft"), and the real-world outcome. Never claim magic or curses are real; when the source offers an explanation, use it as the twist. Be respectful to people who were persecuted or executed.
+"""
+
 GENERAL_NOTE = """
 
 Variety: when today's events include a surprising, little-known story about a Black historical figure or inventor, or a secret or forgotten history, give it a fair chance. These are great stories for this channel.
@@ -144,7 +218,7 @@ def ask_claude(cands):
     key = os.environ["ANTHROPIC_API_KEY"]
     body = json.dumps({
         "model": MODEL, "max_tokens": 12000,
-        "messages": [{"role": "user", "content": PROMPT.replace("\nEVENTS:\n", (HIDDEN_NOTE if THEME == "hidden" else GENERAL_NOTE) + "\nEVENTS:\n") + json.dumps(
+        "messages": [{"role": "user", "content": PROMPT.replace("\nEVENTS:\n", (HIDDEN_NOTE if THEME == "hidden" else OCCULT_NOTE if THEME == "occult" else GENERAL_NOTE) + "\nEVENTS:\n") + json.dumps(
             [{k: c[k] for k in ("id", "year", "event", "extracts")} for c in cands], ensure_ascii=False)}],
     }).encode()
     res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
@@ -436,9 +510,10 @@ JUDGE_PROMPT = """You are the editor of "The Odd Archive", a TikTok/Instagram pa
 - twist: how strong the turn or payoff near the end is (a reveal, irony, or unexpected outcome)
 - hook: how hard the first slide makes it to scroll past
 - hidden: how much it reveals hidden history: a little-known Black historical figure or inventor, or a secret/forgotten story (1 if not at all)
+- eerie: how creepy it is, or how much it is about witchcraft, magic, sorcery, curses, hauntings or the unexplained (1 if not at all)
 Be tough: an ordinary historical fact with no surprise scores 3 or less on odd.
 
-Return ONLY JSON: {"scores":[{"n": <script number>, "odd": 0, "twist": 0, "hook": 0, "hidden": 0}, ...]}
+Return ONLY JSON: {"scores":[{"n": <script number>, "odd": 0, "twist": 0, "hook": 0, "hidden": 0, "eerie": 0}, ...]}
 
 SCRIPTS:
 """
@@ -466,6 +541,7 @@ def judge(scripts):
             i = int(r["n"])
             score[i] = 1.2 * float(r.get("odd", 0)) + float(r.get("twist", 0)) + 0.8 * float(r.get("hook", 0))
             score[i] += (2.0 if THEME == "hidden" else 0.3) * float(r.get("hidden", 0))
+            score[i] += (2.0 if THEME == "occult" else 0.0) * float(r.get("eerie", 0))
         except (KeyError, ValueError, IndexError, TypeError):
             pass
     return score
@@ -593,7 +669,9 @@ def main():
                 part=item["part"], total=item["total"], first=False)
         return
 
-    cands = candidates(on_this_day(day), posted)
+    cands = occult_candidates(posted) if THEME == "occult" else []
+    if len(cands) < 5:
+        cands = candidates(on_this_day(day), posted)
     if not cands:
         sys.exit("No usable events today")
     by_id = {c["id"]: c for c in cands}
