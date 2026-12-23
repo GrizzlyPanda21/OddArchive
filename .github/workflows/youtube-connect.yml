@@ -1,0 +1,56 @@
+name: Connect YouTube
+
+# One-time setup: after you approve the app on Google, the callback page shows
+# a one-time code. Paste it here; this swaps it for a refresh token and saves
+# it as the YT_REFRESH_TOKEN secret (nothing secret is printed).
+
+on:
+  workflow_dispatch:
+    inputs:
+      code:
+        description: "One-time code from the YouTube connect page"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Swap the code for a refresh token and save it
+        env:
+          CODE: ${{ inputs.code }}
+          CLIENT_KEY: ${{ secrets.YT_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+          REDIRECT_URI: https://grizzlypanda21.github.io/OddArchive/youtube-callback.html
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          [ -n "$CLIENT_KEY" ] && [ -n "$CLIENT_SECRET" ] || { echo "Add YT_CLIENT_ID and YT_CLIENT_SECRET secrets first"; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "Add the GH_SECRETS_TOKEN secret first (it lets this job save the token)"; exit 1; }
+          python3 - <<'EOF'
+          import json, os, subprocess, urllib.parse, urllib.request
+          code = urllib.parse.unquote(os.environ["CODE"].strip())
+          body = urllib.parse.urlencode({
+              "client_id": os.environ["CLIENT_KEY"].strip(),
+              "client_secret": os.environ["CLIENT_SECRET"].strip(),
+              "code": code, "grant_type": "authorization_code",
+              "redirect_uri": os.environ["REDIRECT_URI"]}).encode()
+          req = urllib.request.Request("https://oauth2.googleapis.com/token", data=body,
+                                       headers={"Content-Type": "application/x-www-form-urlencoded"})
+          try:
+              res = json.loads(urllib.request.urlopen(req, timeout=60).read())
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"Google refused the code: {e.code} {e.read().decode()[:300]}")
+          rt = res.get("refresh_token")
+          if not rt:
+              raise SystemExit(f"Google sent no refresh token ({res.get('error')} {res.get('error_description')}). Remove the app at myaccount.google.com/permissions and connect again.")
+          print("::add-mask::" + rt)
+          print("::add-mask::" + res.get("access_token", "x"))
+          subprocess.run(["gh", "secret", "set", "YT_REFRESH_TOKEN", "--repo", os.environ["REPO"]],
+                         input=rt.encode(), check=True)
+          print("Connected. Scopes:", res.get("scope"))
+          EOF
