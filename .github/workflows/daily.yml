@@ -28,7 +28,11 @@ jobs:
 
       - name: Install tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
+          for i in 1 2 3; do
+            timeout 240 bash -c 'sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null' && break
+            echo "apt attempt $i stalled, retrying"; sleep 10
+          done
+          command -v ffmpeg
           pip install -q numpy opencv-python-headless pillow piper-tts
           mkdir -p fonts
           curl -sSL -o fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf
