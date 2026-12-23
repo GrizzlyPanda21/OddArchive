@@ -11,6 +11,10 @@ on:
         description: "Post to Instagram/TikTok (untick for a preview video only)"
         type: boolean
         default: true
+      art_test:
+        description: "Test: use AI art on every slide (previews only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write            # save state/posted.json and create the video release
@@ -66,6 +70,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
+          ART_TEST: ${{ inputs.art_test && !inputs.post }}
         run: python make_story.py
 
       - name: Narrate
