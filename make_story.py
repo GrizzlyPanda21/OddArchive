@@ -329,7 +329,7 @@ def commons_search(query, exclude):
         "action": "query", "format": "json", "list": "search", "srnamespace": 6, "srlimit": 8,
         "srsearch": f"{query} filetype:bitmap"})
     try:
-        hits = [h["title"] for h in get_json(q)["query"]["search"]]
+        hits = [h["title"] for h in get_json(q).get("query", {}).get("search", [])]
     except Exception as e:
         print("commons search failed:", e)
         return None
