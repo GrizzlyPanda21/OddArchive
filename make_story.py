@@ -292,8 +292,9 @@ def download(url, path):
 
 def pick_pictures(cand, slides):
     """One picture per slide: article photo > Commons search > AI art > reuse."""
-    pics = article_images(cand.get("pages") or [cand["article"]])
-    print(f"{len(pics)} freely licensed pictures on the articles")
+    art_test = os.environ.get("ART_TEST") == "true"  # preview switch: AI art on every slide
+    pics = [] if art_test else article_images(cand.get("pages") or [cand["article"]])
+    print(f"{len(pics)} freely licensed pictures on the articles" + (" (art test)" if art_test else ""))
     plan = ask_visuals(cand, slides, pics)
     chosen, used = [], set()
     for i, (text, p) in enumerate(zip(slides, plan)):
@@ -302,7 +303,7 @@ def pick_pictures(cand, slides):
         n = p.get("image")
         if isinstance(n, int) and 0 <= n < len(pics) and (not chosen or chosen[-1].get("file") != pics[n]["file"]):
             pic = pics[n]
-        if not pic and p.get("search"):
+        if not pic and p.get("search") and not art_test:
             pic = commons_search(p["search"], used)
         if pic:
             try:
