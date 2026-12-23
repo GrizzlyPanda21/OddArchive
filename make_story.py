@@ -174,7 +174,9 @@ def file_info(titles):
                 continue
             if "nc" in lic.lower().replace("-", " ").split() or "nd" in lic.lower().replace("-", " ").split():
                 continue
-            artist = clean_html(meta.get("Artist", {}).get("value", "")) or "Unknown"
+            artist = clean_html(meta.get("Artist", {}).get("value", ""))
+            artist = re.sub(r"(?i)no machine-readable author provided\.?\s*", "", artist)
+            artist = re.sub(r"(?i)\s*assumed \(based on copyright claims\)\.?", "", artist).strip(" .;-") or "Unknown"
             out.append({"file": pg["title"], "url": ii.get("thumburl") or ii.get("url"),
                         "desc": clean_html(meta.get("ImageDescription", {}).get("value", ""))[:160],
                         "credit": f"{artist[:40]} / Wikimedia Commons ({lic})"})
