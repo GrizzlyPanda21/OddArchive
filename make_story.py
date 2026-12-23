@@ -30,6 +30,16 @@ OUT = "out"
 STATE = "state/posted.json"
 FREE_LICENSES = ("public domain", "pd", "cc0", "cc by", "cc-by", "cc by-sa", "cc-by-sa")
 
+# "hidden" theme (the daily Hidden History slot): Black historical figures and
+# inventors, and little-known or secret histories. Other slots can still pick
+# these stories when they are the oddest of the day.
+THEME = os.environ.get("THEME", "").strip().lower()
+HIDDEN = re.compile(
+    r"(African[- ]American|Black (?:American|inventor|woman|man|pilot|soldier|scientist|entrepreneur|doctor|nurse)|"
+    r"first Black|enslaved|abolition|Underground Railroad|Harlem|Tuskegee|Negro League|civil rights|"
+    r"Juneteenth|HBCU|Freedmen|Reconstruction|inventor|invented|patent|secret|classified|"
+    r"covert|declassified|little-known|forgotten|hidden)", re.I)
+
 # Topics we skip: grim or divisive stories don't fit the channel and get suppressed.
 AVOID = re.compile(
     r"\b(massacre|genocide|terror|bomb|shooting|murder|assassinat|execut|rape|suicide|"
@@ -52,6 +62,17 @@ def on_this_day(day):
         events += get_json(url2).get("events", [])[:60]
     except Exception:
         pass
+    if THEME == "hidden":
+        # people born today: inventors and pioneers whose stories are rarely told
+        for kind in ("births", "deaths"):
+            try:
+                feed = get_json(f"https://en.wikipedia.org/api/rest_v1/feed/onthisday/{kind}/{day:%m}/{day:%d}")
+                for e in feed.get(kind, []):
+                    e = dict(e)
+                    e["text"] = ("Born on this day: " if kind == "births" else "Died on this day: ") + e.get("text", "")
+                    events.append(e)
+            except Exception:
+                pass
     return events
 
 
@@ -73,6 +94,13 @@ def candidates(events, posted):
                     "extracts": [p.get("extract", "")[:700] for p in pages[:2]],
                     "image": (main.get("originalimage") or main.get("thumbnail") or {}).get("source"),
                     "url": main.get("content_urls", {}).get("desktop", {}).get("page", "")})
+    if THEME == "hidden":
+        def fits(c):
+            return bool(HIDDEN.search(c["event"] + " " + " ".join(c["extracts"])))
+        out = sorted(out, key=lambda c: not fits(c))
+        print(f"hidden-history theme: {sum(fits(c) for c in out)} matching stories")
+        for i, c in enumerate(out):
+            c["id"] = i
     return out[:30]
 
 
@@ -96,11 +124,25 @@ EVENTS:
 """
 
 
+HIDDEN_NOTE = """
+
+TODAY IS A "HIDDEN HISTORY" VIDEO. Strongly prefer stories about:
+- Black historical figures, pioneers and inventors and what they achieved (especially lesser-known people and inventions everyone uses but few know the origin of),
+- secret, covert, forgotten or little-known histories ("the part they left out of the textbook").
+Frame it as a reveal ("You use this every day. You've never heard her name."). Only call someone Black or African American if the source text says so, and never invent details. If none of today's events fit, pick the oddest story instead.
+"""
+
+GENERAL_NOTE = """
+
+Variety: when today's events include a surprising, little-known story about a Black historical figure or inventor, or a secret or forgotten history, give it a fair chance. These are great stories for this channel.
+"""
+
+
 def ask_claude(cands):
     key = os.environ["ANTHROPIC_API_KEY"]
     body = json.dumps({
         "model": MODEL, "max_tokens": 12000,
-        "messages": [{"role": "user", "content": PROMPT + json.dumps(
+        "messages": [{"role": "user", "content": PROMPT.replace("\nEVENTS:\n", (HIDDEN_NOTE if THEME == "hidden" else GENERAL_NOTE) + "\nEVENTS:\n") + json.dumps(
             [{k: c[k] for k in ("id", "year", "event", "extracts")} for c in cands], ensure_ascii=False)}],
     }).encode()
     res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
@@ -390,9 +432,10 @@ JUDGE_PROMPT = """You are the editor of "The Odd Archive", a TikTok/Instagram pa
 - odd: how strange, surprising or "wait, WHAT?" the story itself is
 - twist: how strong the turn or payoff near the end is (a reveal, irony, or unexpected outcome)
 - hook: how hard the first slide makes it to scroll past
+- hidden: how much it reveals hidden history: a little-known Black historical figure or inventor, or a secret/forgotten story (1 if not at all)
 Be tough: an ordinary historical fact with no surprise scores 3 or less on odd.
 
-Return ONLY JSON: {"scores":[{"n": <script number>, "odd": 0, "twist": 0, "hook": 0}, ...]}
+Return ONLY JSON: {"scores":[{"n": <script number>, "odd": 0, "twist": 0, "hook": 0, "hidden": 0}, ...]}
 
 SCRIPTS:
 """
@@ -419,6 +462,7 @@ def judge(scripts):
         try:
             i = int(r["n"])
             score[i] = 1.2 * float(r.get("odd", 0)) + float(r.get("twist", 0)) + 0.8 * float(r.get("hook", 0))
+            score[i] += (2.0 if THEME == "hidden" else 0.3) * float(r.get("hidden", 0))
         except (KeyError, ValueError, IndexError, TypeError):
             pass
     return score
