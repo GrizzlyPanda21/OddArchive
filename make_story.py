@@ -5,11 +5,11 @@ rewrites what those articles say into short punchy slides; every number in
 the script must appear in the source text, or the story is rejected and the
 next candidate is tried.
 
-Pictures: every slide gets its own picture. Claude matches slides to the
+Pictures: every slide gets its own picture, about half real archive photos
+and half AI illustrations. Claude matches slides to the
 freely licensed images on the story's Wikipedia articles, or names a Wikimedia
-Commons search. Only if no real picture fits, and REPLICATE_API_TOKEN is set,
-an AI illustration is drawn (FLUX schnell, about $0.003 each) and the caption
-says so.
+Commons search. Illustrations are drawn with FLUX schnell on Replicate (about
+$0.003 each, needs REPLICATE_API_TOKEN); the caption says when AI art is used.
 
 Writes: out/story.json (for narrate.py / render.py), out/caption.txt,
 out/meta.json, out/img_*.jpg
@@ -218,10 +218,15 @@ def commons_search(query, exclude):
 
 VISUAL_PROMPT = """You are picking pictures for a short history video. Each slide below is shown over one picture for 3-5 seconds.
 
+The video mixes REAL archive pictures with painted AI ILLUSTRATIONS, roughly half and half:
+- Use a real picture ("use": "photo") when the slide is about a real person, place, building or object and a matching picture exists in PICTURES (or is likely on Wikimedia Commons).
+- Use an illustration ("use": "art") for dramatic moments, actions and scenes no camera caught, or anything without a matching real picture. Aim for about half the slides as art, and never more than two real photos in a row.
+
 For EVERY slide return:
+- "use": "photo" or "art".
 - "image": the number of the picture from PICTURES that clearly shows what the slide is about, or null. Only choose a picture whose file name or description really matches (the right person, place, object or event). Avoid using the same picture on two slides in a row.
-- "search": if "image" is null, 2-5 words to search Wikimedia Commons for a real photo or painting of the slide's subject (e.g. "Steelers 1972 Three Rivers Stadium"), or null if a real picture is unlikely to exist.
-- "art": a vivid one-sentence scene description for an illustrator, in case no real picture is found. Describe the scene, setting and era; no text, no logos, no real people's faces up close.
+- "search": if "image" is null, 2-5 words to search Wikimedia Commons for a real photo or painting of the slide's subject (e.g. "Steelers 1972 Three Rivers Stadium"), or null.
+- "art": a vivid one-sentence scene description for an illustrator (always fill this in, it is also the backup). Describe the action, setting, era, mood and camera angle; no text, no logos, no close-up faces of real people.
 
 STORY ({year}): {article}
 SLIDES:
@@ -230,7 +235,7 @@ SLIDES:
 PICTURES:
 {pictures}
 
-Return ONLY JSON: {{"slides":[{{"image": 0, "search": null, "art": "..."}}, ...]}} with exactly {n} entries."""
+Return ONLY JSON: {{"slides":[{{"use": "photo", "image": 0, "search": null, "art": "..."}}, ...]}} with exactly {n} entries."""
 
 
 def ask_visuals(cand, slides, pics):
@@ -290,15 +295,50 @@ def download(url, path):
         f.write(r.read())
 
 
+def balance_mix(plan):
+    """Keep the photo/art mix near half and half, whatever Claude returned."""
+    n = len(plan)
+    for p in plan:
+        if p.get("use") not in ("photo", "art"):
+            p["use"] = "photo" if isinstance(p.get("image"), int) else "art"
+    target = max(1, round(n * 0.5))
+    arts = [i for i, p in enumerate(plan) if p["use"] == "art"]
+    # too few illustrations: turn photo slides without a matched picture into art first
+    spread = list(range(0, n, 2)) + list(range(1, n, 2))  # every other slide first
+    for i in sorted(spread, key=lambda i: isinstance(plan[i].get("image"), int)):
+        if len(arts) >= target:
+            break
+        if plan[i]["use"] == "photo":
+            plan[i]["use"] = "art"
+            arts.append(i)
+    # too many: give slides with a matched picture back to photos
+    for i in range(n):
+        if len(arts) <= target + 1:
+            break
+        if plan[i]["use"] == "art" and isinstance(plan[i].get("image"), int):
+            plan[i]["use"] = "photo"
+            arts.remove(i)
+    print("mix:", "".join("A" if p["use"] == "art" else "P" for p in plan))
+
+
 def pick_pictures(cand, slides):
-    """One picture per slide: article photo > Commons search > AI art > reuse."""
+    """One picture per slide, about half real photos and half AI art (when
+    REPLICATE_API_TOKEN is set). Falls back photo <-> art, then reuse."""
     art_test = os.environ.get("ART_TEST") == "true"  # preview switch: AI art on every slide
     pics = [] if art_test else article_images(cand.get("pages") or [cand["article"]])
     print(f"{len(pics)} freely licensed pictures on the articles" + (" (art test)" if art_test else ""))
     plan = ask_visuals(cand, slides, pics)
+    have_art = bool(os.environ.get("REPLICATE_API_TOKEN"))
+    if have_art and not art_test:
+        balance_mix(plan)
     chosen, used = [], set()
     for i, (text, p) in enumerate(zip(slides, plan)):
         path = f"{OUT}/img_{i}.jpg"
+        art = p.get("art") or f"A scene from {cand['year']}: {text}"
+        want_art = art_test or (have_art and p.get("use") == "art")
+        if want_art and ai_art(art, path):
+            chosen.append({"path": path, "kind": "art", "credit": "AI illustration"})
+            continue
         pic = None
         n = p.get("image")
         if isinstance(n, int) and 0 <= n < len(pics) and (not chosen or chosen[-1].get("file") != pics[n]["file"]):
@@ -313,8 +353,7 @@ def pick_pictures(cand, slides):
                 continue
             except Exception as e:
                 print("download failed:", e)
-        art = p.get("art") or f"A scene from {cand['year']}: {text}"
-        if ai_art(art, path):
+        if not want_art and ai_art(art, path):
             chosen.append({"path": path, "kind": "art", "credit": "AI illustration"})
             continue
         # nothing new: reuse an unused article picture, else the previous slide's picture
