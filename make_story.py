@@ -60,10 +60,10 @@ def candidates(events, posted):
         seen.add(key)
         out.append({"id": len(out), "year": e["year"], "event": e.get("text", ""),
                     "article": key,
-                    "extracts": [p.get("extract", "")[:1500] for p in pages[:3]],
+                    "extracts": [p.get("extract", "")[:700] for p in pages[:2]],
                     "image": (main.get("originalimage") or main.get("thumbnail") or {}).get("source"),
                     "url": main.get("content_urls", {}).get("desktop", {}).get("page", "")})
-    return out[:40]
+    return out[:30]
 
 
 PROMPT = """You write scripts for "The Odd Archive", a faceless TikTok/Instagram page about history's weirdest true moments.
@@ -86,13 +86,17 @@ EVENTS:
 def ask_claude(cands):
     key = os.environ["ANTHROPIC_API_KEY"]
     body = json.dumps({
-        "model": MODEL, "max_tokens": 3000,
+        "model": MODEL, "max_tokens": 12000,
         "messages": [{"role": "user", "content": PROMPT + json.dumps(
             [{k: c[k] for k in ("id", "year", "event", "extracts")} for c in cands], ensure_ascii=False)}],
     }).encode()
     res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
         "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    text = "".join(b.get("text", "") for b in res.get("content", []))
+    text = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+    if not text.strip():
+        print("Empty reply from Claude | stop_reason:", res.get("stop_reason"),
+              "| blocks:", [b.get("type") for b in res.get("content", [])],
+              "| usage:", res.get("usage"), "| error:", res.get("error"))
     m = re.search(r"\{.*\}", text, re.S)
     try:
         return json.loads(m.group(0))["scripts"] if m else []
