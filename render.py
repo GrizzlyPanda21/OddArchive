@@ -139,8 +139,8 @@ def rgba_to_bgr_alpha(layer):
     return cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR).astype(np.float32), arr[:, :, 3:4].astype(np.float32) / 255
 
 
-def header_layer(date_label):
-    layer = Image.new("RGBA", (W, 260), (0, 0, 0, 0))
+def header_layer(date_label, part_label=""):
+    layer = Image.new("RGBA", (W, 300), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     f = font(FONT_HEAD, 44)
     lbl = "THE ODD ARCHIVE"
@@ -151,6 +151,12 @@ def header_layer(date_label):
         f2 = font(FONT_BODY, 40)
         tw2 = d.textlength(date_label, font=f2)
         d.text(((W - tw2) / 2, 178), date_label, font=f2, fill=CREAM + (215,))
+    if part_label:
+        f3 = font(FONT_HEAD, 38)
+        tw3 = d.textlength(part_label, font=f3)
+        x0, y0 = (W - tw3) / 2 - 18, 232
+        d.rounded_rectangle([x0, y0, x0 + tw3 + 36, y0 + 54], radius=12, fill=(196, 52, 40, 230))
+        d.text((x0 + 18, y0 + 4), part_label, font=f3, fill=(255, 245, 230, 255))
     return rgba_to_bgr_alpha(layer)
 
 
@@ -307,7 +313,7 @@ def render(story, out_path, voice_path=None):
     pics = [load_picture(s.get("image")) for s in slides]
     moves = [MOVES[i % len(MOVES)] for i in range(len(slides))]
     shade = shade_mask()
-    head_rgb, head_a = header_layer(story.get("date_label", ""))
+    head_rgb, head_a = header_layer(story.get("date_label", ""), story.get("part_label", ""))
     credits = [credit_layer(s.get("credit", "")) for s in slides]
     stamp_rgb, stamp_a = stamp_layer(story.get("date_label", ""))
     caps = CaptionCache()
