@@ -94,7 +94,11 @@ def ask_claude(cands):
         "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
     text = "".join(b.get("text", "") for b in res.get("content", []))
     m = re.search(r"\{.*\}", text, re.S)
-    return json.loads(m.group(0))["scripts"] if m else []
+    try:
+        return json.loads(m.group(0))["scripts"] if m else []
+    except (ValueError, KeyError) as e:
+        print("Could not read Claude's reply:", e, "| start:", text[:300].replace("\n", " "))
+        return []
 
 
 NUM = re.compile(r"\d[\d,\.]*")
@@ -164,12 +168,20 @@ def main():
     cands = candidates(on_this_day(day), posted)
     if not cands:
         sys.exit("No usable events today")
-    scripts = ask_claude(cands)
     by_id = {c["id"]: c for c in cands}
+    scripts = ask_claude(cands)
+    if not scripts:
+        print("No scripts in the first reply, asking again")
+        scripts = ask_claude(cands)
+    print(f"{len(cands)} candidate events, {len(scripts)} scripts from Claude")
 
     for sc in scripts:
-        cand = by_id.get(sc.get("id"))
+        try:
+            cand = by_id.get(int(str(sc.get("id")).strip()))
+        except ValueError:
+            cand = None
         if not cand:
+            print("Skipped a script with unknown id:", repr(sc.get("id")))
             continue
         ok, why = valid(sc, cand)
         if not ok:
