@@ -1,8 +1,8 @@
 {
  "nonce": "my0ijdthmulqdh",
- "state": "working",
- "message": "Uploaded. TikTok is processing it (this can take a few minutes)...",
- "time": 1798053388,
+ "state": "done",
+ "message": "Posted! It may take a few minutes to appear on your profile.",
+ "time": 1798053401,
  "tag": "video-20261223-1736",
  "publish_id": "v_pub_file~v2-1.7722580442214352909"
 }
