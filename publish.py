@@ -89,6 +89,9 @@ def tiktok(video_path):
     if not (ck and cs and rt):
         print("TikTok: not set up yet, skipped")
         return
+    if os.environ.get("TIKTOK_MODE", "").strip().lower() == "direct":
+        print("TikTok: ready on the posting page (https://grizzlypanda21.github.io/OddArchive/tiktok-post.html)")
+        return
     t = http("POST", "https://open.tiktokapis.com/v2/oauth/token/", {
         "client_key": ck, "client_secret": cs, "grant_type": "refresh_token", "refresh_token": rt},
         headers={"Content-Type": "application/x-www-form-urlencoded"})
