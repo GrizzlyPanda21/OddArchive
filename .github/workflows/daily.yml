@@ -1,8 +1,10 @@
 name: Daily video
 
 on:
-  schedule:
-    - cron: "13 21 * * *"   # every day at 4:13 pm New York time (21:13 UTC)
+  schedule:                  # 3 posts a day, New York time (cron is in UTC)
+    - cron: "47 16 * * *"   # 11:47 am
+    - cron: "13 21 * * *"   # 4:13 pm
+    - cron: "37 0 * * *"    # 7:37 pm
   workflow_dispatch: {}      # "Run workflow" button for a manual run
 
 permissions:
@@ -16,6 +18,7 @@ jobs:
     timeout-minutes: 30
     env:
       VOICE: en_US-ryan-high
+      TZ: America/New_York   # "on this day" uses the New York date
     steps:
       - uses: actions/checkout@v4
 
