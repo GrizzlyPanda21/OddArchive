@@ -1,0 +1,20 @@
+{
+ "nonce": "my0hld6yg8zm0n",
+ "ok": true,
+ "time": 1798051775,
+ "scope": "user.info.basic,video.publish,video.upload",
+ "info": {
+  "comment_disabled": false,
+  "creator_avatar_url": "https://p19-common-sign.tiktokcdn-us.com/tos-useast5-avt-0068-tx/10ec3455b8a113298b4f21f1a88558e0~tplv-tiktokx-cropcenter:168:168.webp?dr=9638&refresh_token=8617ff2b&x-expires=1798221600&x-signature=LfsS7CyWDXJc30sIymclBPdYYQ0%3D&t=4d5b0474&ps=13740610&shp=a5d48078&shcp=bbadf38d&idc=useast5",
+  "creator_nickname": "theoddarchives.daily",
+  "creator_username": "theoddarchives.da",
+  "duet_disabled": false,
+  "max_video_post_duration_sec": 600,
+  "privacy_level_options": [
+   "PUBLIC_TO_EVERYONE",
+   "MUTUAL_FOLLOW_FRIENDS",
+   "SELF_ONLY"
+  ],
+  "stitch_disabled": false
+ }
+}
