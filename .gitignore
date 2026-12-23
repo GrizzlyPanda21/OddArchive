@@ -1,0 +1,7 @@
+out/
+voices/
+fonts/
+samples/*.jpg
+__pycache__/
+logo-check.png
+profile-small-check.png
