@@ -40,10 +40,11 @@ HIDDEN = re.compile(
     r"Juneteenth|HBCU|Freedmen|Reconstruction|inventor|invented|patent|secret|classified|"
     r"covert|declassified|little-known|forgotten|hidden)", re.I)
 
-# Topics we skip: grim or divisive stories don't fit the channel and get suppressed.
-AVOID = re.compile(
-    r"\b(massacre|genocide|terror|bomb|shooting|murder|assassinat|execut|rape|suicide|"
-    r"holocaust|lynch|abuse|pandemic|earthquake|tsunami|crash|killed|deaths?)\b", re.I)
+# Grim history is welcome (told respectfully). Only these topics are skipped,
+# because TikTok and Instagram suppress them heavily.
+AVOID = re.compile(r"\b(rape|raped|sexual (?:assault|abuse)|suicides?|child abuse|paedophil|pedophil)\b", re.I)
+QUEUE = "state/queue.json"   # later parts of a multi-part story, posted in the next slots
+MAX_SLIDES = 14              # about 80 seconds of narration
 
 
 def get_json(url, data=None, headers=None):
@@ -106,7 +107,7 @@ def candidates(events, posted):
 
 PROMPT = """You write scripts for "The Odd Archive", a faceless TikTok/Instagram page about history's weirdest true moments. Your videos must be FUN, CATCHY and impossible to scroll past, while staying 100% true.
 
-Below are today's "on this day" events with their Wikipedia text. Pick the ones with the biggest "wait, WHAT?" factor: absurd, funny, surprising, oddly specific or hard to believe (skip grim, violent, political or tragic stories). Write scripts for your TOP 3.
+Below are today's "on this day" events with their Wikipedia text. Pick the ones with the biggest "wait, WHAT?" factor: absurd, funny, surprising, oddly specific, shocking or hard to believe. Dark and grim history is fine too (disasters, crimes, wars, strange deaths) when it has a jaw-dropping angle. Write scripts for your TOP 3.
 
 How to write each script (it is read aloud by an upbeat narrator over pictures):
 - 6 or 7 slides, one idea per slide, written for the ear: short punchy sentences, contractions, everyday words, like telling a friend the wildest thing you just learned.
@@ -114,6 +115,7 @@ How to write each script (it is read aloud by an upbeat narrator over pictures):
 - Slides 2-5 (8-16 words each) build the story with momentum. Use open loops and turns like "But here's the weird part.", "It gets stranger.", "And then...". Keep the year in the story early so viewers know when it happened. Light, playful humor is great; it must come from how you tell it, never from made-up details.
 - Second-to-last slide = the twist or payoff, the most surprising fact.
 - Last slide = a short punchline, wry observation or question that makes people want to comment (not "follow").
+- Grim or tragic stories: keep the hook and twists, but be respectful. No jokes about victims, no graphic or gory detail.
 - Use ONLY facts stated in that event's text. No outside facts, no guesses, no exaggeration beyond the source. Keep every number exactly as written in the source. No emojis, no hashtags, no parentheses or abbreviations in slides.
 - date_label: month and year, e.g. "DEC 1903".
 - caption: first line is a punchy hook or question (under 12 words), then one sentence of context, then a question that sparks debate in the comments, then 5 hashtags (#history #weirdhistory #historyfacts plus 2 specific ones).
@@ -165,7 +167,8 @@ NUM = re.compile(r"\d[\d,\.]*")
 
 def numbers_ok(script, cand):
     """Every number in the slides must appear in the source text."""
-    source = (cand["event"] + " " + " ".join(cand["extracts"]) + f" {cand['year']}").replace(",", "")
+    source = (cand["event"] + " " + " ".join(cand["extracts"]) + " " + cand.get("long", "")
+              + f" {cand['year']}").replace(",", "")
     for s in script["slides"]:
         for n in NUM.findall(s):
             n = n.rstrip(".,").replace(",", "")
@@ -176,7 +179,7 @@ def numbers_ok(script, cand):
 
 def valid(script, cand):
     sl = script.get("slides") or []
-    if not 5 <= len(sl) <= 8:
+    if not 5 <= len(sl) <= MAX_SLIDES:
         return False, "slide count"
     if any(len(s.split()) > 26 for s in sl):
         return False, "slide too long"
@@ -468,11 +471,127 @@ def judge(scripts):
     return score
 
 
+def long_source(cand):
+    """Plain text of the story's main Wikipedia article(s), for longer scripts."""
+    out = []
+    for t in (cand.get("pages") or [cand["article"]])[:2]:
+        q = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query", "format": "json", "prop": "extracts", "explaintext": 1,
+            "exsectionformat": "plain", "redirects": 1, "titles": t.replace("_", " ")})
+        try:
+            for pg in get_json(q)["query"]["pages"].values():
+                txt = re.split(r"\n(?:See also|References|Notes|External links|Further reading)\n", pg.get("extract", ""))[0]
+                out.append(txt.strip())
+        except Exception as e:
+            print("full article fetch failed:", t, e)
+    return "\n\n".join(out)[:9000]
+
+
+EXPAND_PROMPT = """You write scripts for "The Odd Archive" (weird and dark true history, TikTok/Instagram, read aloud by an upbeat narrator over pictures). Below is a draft script and the FULL Wikipedia text of the story.
+
+Decide how much story there really is, then write the final script:
+- "single": a simple story. 6-8 slides (about 35 seconds).
+- "long": a richer story with several surprising turns. 9-13 slides (up to about 80 seconds).
+- "series": only if the story is genuinely too big and dramatic for one video. 2 or 3 parts, each 7-11 slides. Part 1 opens with the hook; later parts open with a one-slide recap hook ("Last time, ..."). Every part except the last ends on a cliffhanger slide. The last part ends with the payoff.
+
+Rules (same as the draft): written for the ear, short punchy slides of 6-20 words, one idea per slide, open loops and twists, hook under 10 words that sounds fake but is true, no "On this day" opener. Grim stories are fine but respectful: no jokes about victims, no graphic detail. Use ONLY facts from the text below, keep every number exactly as written there, never invent details. No emojis, hashtags, parentheses or abbreviations in slides.
+Each part gets its own caption: a punchy first line (under 12 words), one sentence of context, a question that sparks comments, then 5 hashtags (#history #weirdhistory #historyfacts plus 2 specific ones). For a series, start each caption with "Part N of M:".
+
+Return ONLY JSON: {"format": "single|long|series", "date_label": "MON YYYY", "parts": [{"slides": ["...", ...], "caption": "..."}, ...]}
+
+DRAFT SCRIPT:
+{draft}
+
+FULL TEXT ({article}, {year}):
+{text}
+"""
+
+
+def expand(sc, cand):
+    """Rewrite the winning draft at the right length, from the full article."""
+    cand["long"] = long_source(cand)
+    if len(cand["long"]) < 400:
+        return None
+    key = os.environ["ANTHROPIC_API_KEY"]
+    prompt = (EXPAND_PROMPT.replace("{draft}", "\n".join(sc["slides"]))
+              .replace("{article}", cand["article"].replace("_", " "))
+              .replace("{year}", str(cand["year"])).replace("{text}", cand["long"]))
+    body = json.dumps({"model": MODEL, "max_tokens": 8000,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    try:
+        res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
+            "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        text = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+        plan = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+        parts = [p for p in plan.get("parts", []) if isinstance(p, dict) and p.get("slides")][:3]
+    except Exception as e:
+        print("expand failed, using the draft:", e)
+        return None
+    for i, p in enumerate(parts):
+        ok, why = valid({"slides": p["slides"]}, cand)
+        if not ok:
+            print(f"expanded part {i + 1} failed checks ({why}), using the draft")
+            return None
+    if not parts:
+        return None
+    print(f"format: {plan.get('format')} | parts: {len(parts)} | slides: {[len(p['slides']) for p in parts]}")
+    return {"date_label": plan.get("date_label") or sc.get("date_label"), "parts": parts}
+
+
+def produce(cand, slides, caption_text, date_label, posted, day, part=None, total=None, first=True):
+    """Pictures, story.json, caption and meta for one video (one part of a series)."""
+    if part and total and part < total:
+        outro = f"Part {part + 1} drops next. Follow so you don't miss it."
+    else:
+        outro = "Follow for more history that sounds fake, but isn't."
+    slides = list(slides) + [outro]
+    pictures = pick_pictures(cand, slides[:-1])
+    pictures.append(dict(pictures[0]))  # outro goes back to the opening picture
+    story = {"date_label": date_label or str(cand["year"]),
+             "part_label": f"PART {part} OF {total}" if part and total and total > 1 else "",
+             "slides": [{"text": t, "image": pc["path"], "kind": pc["kind"],
+                         "credit": ("Photo: " + pc["credit"]) if pc["kind"] == "photo" else pc["credit"]}
+                        for t, pc in zip(slides, pictures)]}
+    caption = caption_text.strip()
+    if part and total and part < total:
+        caption += f"\n\nPart {part + 1} is coming next. Follow so you don't miss it."
+    caption += f"\n\nSource: Wikipedia, \"{cand['article'].replace('_', ' ')}\"."
+    credits = []
+    for pc in pictures:
+        if pc["kind"] == "photo" and pc["credit"] not in credits:
+            credits.append(pc["credit"])
+    if credits:
+        caption += "\nImages: " + "; ".join(credits)[:900]
+    if any(pc["kind"] == "art" for pc in pictures):
+        caption += "\nSome illustrations are AI-generated."
+    caption += "\nNarration: AI voice."
+    json.dump(story, open(f"{OUT}/story.json", "w"), indent=2)
+    open(f"{OUT}/caption.txt", "w").write(caption)
+    open(f"{OUT}/narration.txt", "w").write("\n".join(slides))
+    json.dump({"article": cand["article"], "url": cand["url"], "year": cand["year"],
+               "date": day.isoformat(), "part": part, "parts": total,
+               "pictures": [pc["kind"] for pc in pictures]}, open(f"{OUT}/meta.json", "w"), indent=2)
+    if first:
+        posted.append(cand["article"])
+        json.dump(posted[-2000:], open(STATE, "w"), indent=0)
+    print(f"Picked: {cand['article']} ({cand['year']})" + (f" part {part}/{total}" if total and total > 1 else ""))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs("state", exist_ok=True)
     posted = json.load(open(STATE)) if os.path.exists(STATE) else []
     day = dt.date.fromisoformat(os.environ["STORY_DATE"]) if os.environ.get("STORY_DATE") else dt.date.today()
+
+    # a multi-part story in progress always goes first
+    queue = json.load(open(QUEUE)) if os.path.exists(QUEUE) else []
+    if queue:
+        item = queue.pop(0)
+        json.dump(queue, open(QUEUE, "w"), indent=1)
+        print(f"Continuing series: {item['cand']['article']} part {item['part']}/{item['total']}")
+        produce(item["cand"], item["slides"], item["caption"], item["date_label"], posted, day,
+                part=item["part"], total=item["total"], first=False)
+        return
 
     cands = candidates(on_this_day(day), posted)
     if not cands:
@@ -504,34 +623,20 @@ def main():
             print(f"Editor score {sco:.1f}: {cand['article']} | hook: {sc['slides'][0]}")
         good = [g for _, g in sorted(zip(scores, good), key=lambda x: -x[0])]
     for sc, cand in good:
-        outro = "Follow for more history that sounds fake, but isn't."
-        slides = sc["slides"] + [outro]
-        pictures = pick_pictures(cand, sc["slides"])
-        pictures.append(dict(pictures[0]))  # outro goes back to the opening picture
-        story = {"date_label": sc.get("date_label", str(cand["year"])),
-                 "slides": [{"text": t, "image": pc["path"], "kind": pc["kind"],
-                             "credit": ("Photo: " + pc["credit"]) if pc["kind"] == "photo" else pc["credit"]}
-                            for t, pc in zip(slides, pictures)]}
-        caption = sc["caption"].strip()
-        caption += f"\n\nSource: Wikipedia, \"{cand['article'].replace('_', ' ')}\"."
-        credits = []
-        for pc in pictures:
-            if pc["kind"] == "photo" and pc["credit"] not in credits:
-                credits.append(pc["credit"])
-        if credits:
-            caption += "\nImages: " + "; ".join(credits)[:900]
-        if any(pc["kind"] == "art" for pc in pictures):
-            caption += "\nSome illustrations are AI-generated."
-        caption += "\nNarration: AI voice."
-        json.dump(story, open(f"{OUT}/story.json", "w"), indent=2)
-        open(f"{OUT}/caption.txt", "w").write(caption)
-        open(f"{OUT}/narration.txt", "w").write("\n".join(slides))
-        json.dump({"article": cand["article"], "url": cand["url"], "year": cand["year"],
-                   "date": day.isoformat(), "pictures": [pc["kind"] for pc in pictures]},
-                  open(f"{OUT}/meta.json", "w"), indent=2)
-        posted.append(cand["article"])
-        json.dump(posted[-2000:], open(STATE, "w"), indent=0)
-        print(f"Picked: {cand['article']} ({cand['year']})")
+        plan = expand(sc, cand)
+        if not plan:
+            produce(cand, sc["slides"], sc["caption"], sc.get("date_label"), posted, day)
+            return
+        parts, total = plan["parts"], len(plan["parts"])
+        keep = {k: cand[k] for k in ("article", "pages", "year", "url", "event", "extracts")}
+        produce(cand, parts[0]["slides"], parts[0].get("caption") or sc["caption"], plan["date_label"],
+                posted, day, part=1 if total > 1 else None, total=total if total > 1 else None)
+        if total > 1:
+            queue = [{"cand": keep, "slides": p["slides"], "caption": p.get("caption") or sc["caption"],
+                      "date_label": plan["date_label"], "part": i + 2, "total": total}
+                     for i, p in enumerate(parts[1:])]
+            json.dump(queue, open(QUEUE, "w"), indent=1)
+            print(f"Queued parts 2-{total} for the next slots")
         return
     sys.exit("All scripts failed checks today")
 
