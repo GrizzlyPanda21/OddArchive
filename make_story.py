@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -270,8 +271,18 @@ def ai_art(prompt, path):
     body = json.dumps({"input": {"prompt": f"{prompt}. {ART_STYLE}", "aspect_ratio": "9:16",
                                  "output_format": "jpg", "num_outputs": 1, "go_fast": True}}).encode()
     try:
-        res = get_json(f"https://api.replicate.com/v1/models/{model}/predictions", data=body, headers={
-            "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "Prefer": "wait=60"})
+        res = None
+        for attempt in range(5):  # new Replicate accounts are rate limited: wait and retry on 429
+            try:
+                res = get_json(f"https://api.replicate.com/v1/models/{model}/predictions", data=body, headers={
+                    "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "Prefer": "wait=60"})
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or attempt == 4:
+                    raise
+                wait = int(e.headers.get("Retry-After") or 0) or 10 * (attempt + 1)
+                print(f"Replicate busy (429), retrying in {wait}s")
+                time.sleep(min(wait, 30))
         for _ in range(30):
             if res.get("status") in ("succeeded", "failed", "canceled"):
                 break
