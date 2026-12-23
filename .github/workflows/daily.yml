@@ -1,0 +1,107 @@
+name: Daily video
+
+on:
+  schedule:
+    - cron: "13 21 * * *"   # every day at 4:13 pm New York time (21:13 UTC)
+  workflow_dispatch: {}      # "Run workflow" button for a manual run
+
+permissions:
+  contents: write            # save state/posted.json and create the video release
+
+concurrency: daily-video
+
+jobs:
+  make-and-post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VOICE: en_US-ryan-high
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
+          pip install -q numpy opencv-python-headless pillow piper-tts
+          mkdir -p fonts
+          curl -sSL -o fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf
+          curl -sSL -o fonts/CrimsonText-Bold.ttf https://github.com/google/fonts/raw/main/ofl/crimsontext/CrimsonText-Bold.ttf
+
+      - name: Cache narrator voice
+        uses: actions/cache@v4
+        with:
+          path: voices
+          key: piper-${{ env.VOICE }}
+
+      - name: Get narrator voice
+        run: |
+          mkdir -p voices
+          B=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high
+          [ -f voices/$VOICE.onnx ] || curl -sSL -o voices/$VOICE.onnx $B/$VOICE.onnx
+          [ -f voices/$VOICE.onnx.json ] || curl -sSL -o voices/$VOICE.onnx.json $B/$VOICE.onnx.json
+
+      - name: Write today's story
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python make_story.py
+
+      - name: Narrate
+        run: python -m piper -m voices/$VOICE.onnx -f out/voice.wav --sentence-silence 0.35 < out/narration.txt
+
+      - name: Render video
+        run: |
+          BG=$(python -c "import json;print(json.load(open('out/meta.json'))['background'] or '-')")
+          FONT_DIR=fonts python render.py out/story.json out/video.mp4 "$BG" out/voice.wav
+
+      - name: Keep a copy (download from the run page)
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ github.run_number }}
+          path: |
+            out/video.mp4
+            out/caption.txt
+          retention-days: 14
+
+      - name: Host video for Instagram
+        id: host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=video-$(date -u +%Y%m%d-%H%M)
+          gh release create "$TAG" out/video.mp4 --title "$TAG" --notes-file out/caption.txt --latest=false
+          echo "url=https://github.com/${{ github.repository }}/releases/download/$TAG/video.mp4" >> "$GITHUB_OUTPUT"
+          # tidy: keep only the 10 newest video releases
+          gh release list --limit 100 --json tagName -q '.[].tagName' | grep '^video-' | sort -r | tail -n +11 | \
+            xargs -r -I{} gh release delete {} --yes --cleanup-tag
+
+      - name: Post
+        env:
+          VIDEO_PATH: out/video.mp4
+          VIDEO_URL: ${{ steps.host.outputs.url }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
+        run: python publish.py
+
+      - name: Save refreshed tokens
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "GH_SECRETS_TOKEN not set: tokens can't be saved automatically"; exit 0; fi
+          [ -f out/new_ig_token.txt ] && gh secret set IG_ACCESS_TOKEN < out/new_ig_token.txt || true
+          [ -f out/new_tiktok_refresh.txt ] && gh secret set TIKTOK_REFRESH_TOKEN < out/new_tiktok_refresh.txt || true
+
+      - name: Remember what was posted
+        if: always()
+        run: |
+          git config user.name "odd-archive-bot"
+          git config user.email "odd-archive-bot@users.noreply.github.com"
+          git add state/posted.json 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Posted $(date -u +%F)" && git push)
