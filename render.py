@@ -79,7 +79,56 @@ def grade(img):
     return cv2.merge([cv2.LUT(b, luts[0]), cv2.LUT(g, luts[1]), cv2.LUT(r, luts[2])])
 
 
-def load_picture(path):
+def cartoonize(img):
+    """Modern cartoon look for real photos: flat smoothed colours, ink outlines,
+    punchy saturation. Black-and-white photos get a bold two-tone colour pop."""
+    h0, w0 = img.shape[:2]
+    k = 900 / max(h0, w0)
+    small = cv2.resize(img, (max(1, int(w0 * k)), max(1, int(h0 * k))), interpolation=cv2.INTER_AREA) if k < 1 else img.copy()
+    gray0 = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    mono = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1].mean() < 28
+    if mono:
+        # flatten + band the brightness, then map bands to navy -> teal -> warm gold
+        g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray0)
+        for _ in range(4):
+            g = cv2.bilateralFilter(g, 9, 50, 9)
+        levels = 6
+        g = (np.round(g.astype(np.float32) / 255 * (levels - 1)) / (levels - 1) * 255).astype(np.uint8)
+        x = np.arange(256, dtype=np.float32) / 255
+        stops = np.array([[60, 25, 15], [120, 110, 40], [150, 190, 210], [170, 235, 255]], np.float32)  # BGR
+        pos = x * (len(stops) - 1)
+        i0 = np.clip(pos.astype(int), 0, len(stops) - 2)
+        f = (pos - i0)[:, None]
+        lut = (stops[i0] * (1 - f) + stops[i0 + 1] * f).clip(0, 255).astype(np.uint8)
+        flat = cv2.merge([cv2.LUT(g, lut[:, c].copy()) for c in range(3)])
+    else:
+        flat = small
+        for _ in range(4):  # flatten texture, keep edges
+            flat = cv2.bilateralFilter(flat, 9, 60, 9)
+        q = 24  # posterize to cartoon colour bands
+        flat = ((flat.astype(np.int16) // q) * q + q // 2).clip(0, 255).astype(np.uint8)
+        hsv = cv2.cvtColor(flat, cv2.COLOR_BGR2HSV)
+        hsv[:, :, 1] = cv2.convertScaleAbs(hsv[:, :, 1], alpha=1.45, beta=12)
+        hsv[:, :, 2] = cv2.convertScaleAbs(hsv[:, :, 2], alpha=1.08, beta=6)
+        flat = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    # ink outlines
+    gray = cv2.medianBlur(gray0, 7)
+    edges = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 9, 5)
+    edges = cv2.erode(edges, np.ones((2, 2), np.uint8))
+    out = cv2.bitwise_and(flat, flat, mask=edges)
+    out = cv2.addWeighted(out, 0.85, flat, 0.15, 0)
+    return cv2.resize(out, (w0, h0), interpolation=cv2.INTER_CUBIC) if k < 1 else out
+
+
+def vivid(img):
+    """Light pop for AI cartoon art: a little more contrast and saturation."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    hsv[:, :, 1] = cv2.convertScaleAbs(hsv[:, :, 1], alpha=1.12, beta=4)
+    out = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    return cv2.convertScaleAbs(out, alpha=1.05, beta=-4)
+
+
+def load_picture(path, kind="photo"):
     img = cv2.imread(path) if path else None
     if img is None:
         return paper_texture(W, H), "paper"
@@ -88,7 +137,10 @@ def load_picture(path):
     s = max(W * 1.18 / iw, H * 1.18 / ih)
     img = cv2.resize(img, (int(iw * s + 1), int(ih * s + 1)),
                      interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
-    return grade(img), "pic"
+    style = os.environ.get("PHOTO_STYLE", "cartoon")
+    if kind == "art":
+        return vivid(img), "pic"
+    return (cartoonize(img) if style == "cartoon" else grade(img)), "pic"
 
 
 MOVES = ["in", "pan", "out", "pan", "in_up", "pan"]
@@ -310,7 +362,7 @@ def render(story, out_path, voice_path=None):
         b = total if i == len(slides) - 1 else slides[i + 1]["start"] - 0.15
         show.append((a, b))
 
-    pics = [load_picture(s.get("image")) for s in slides]
+    pics = [load_picture(s.get("image"), s.get("kind", "photo")) for s in slides]
     moves = [MOVES[i % len(MOVES)] for i in range(len(slides))]
     shade = shade_mask()
     head_rgb, head_a = header_layer(story.get("date_label", ""), story.get("part_label", ""))
@@ -322,7 +374,7 @@ def render(story, out_path, voice_path=None):
     rng = np.random.default_rng(3)
     grains = []
     for _ in range(6):
-        g = cv2.resize(rng.normal(0, 7, (H // 2, W // 2)).astype(np.float32), (W, H))
+        g = cv2.resize(rng.normal(0, 3, (H // 2, W // 2)).astype(np.float32), (W, H))
         gp, gn = np.clip(g, 0, 255).astype(np.uint8), np.clip(-g, 0, 255).astype(np.uint8)
         grains.append((cv2.merge([gp, gp, gp]), cv2.merge([gn, gn, gn])))
 
