@@ -13,6 +13,11 @@ Env:
   VIDEO_PATH, VIDEO_URL (public URL of the same file, for Instagram)
   IG_USER_ID, IG_ACCESS_TOKEN
   TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET, TIKTOK_REFRESH_TOKEN
+  YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN, YOUTUBE_ON ("true" to upload)
+
+YouTube: uploaded as a public Short through the YouTube Data API. YouTube locks
+uploads from unaudited API projects as private, so this stays off (YOUTUBE_ON
+repo variable) until the API audit is approved.
 """
 import json
 import os
@@ -106,13 +111,61 @@ def tiktok(video_path):
     print("TikTok: sent to drafts (open TikTok, add the AI-generated label, tap Post)")
 
 
+# ---------------- YouTube Shorts ----------------
+def youtube(video_path, caption):
+    cid, cs, rt = (os.environ.get(k, "").strip() for k in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN"))
+    if os.environ.get("YOUTUBE_ON", "").strip().lower() != "true":
+        print("YouTube: switched off (set the YOUTUBE_ON variable to true once the API audit is approved)")
+        return
+    if not (cid and cs and rt):
+        print("YouTube: not set up yet, skipped")
+        return
+    t = http("POST", "https://oauth2.googleapis.com/token", {
+        "client_id": cid, "client_secret": cs, "refresh_token": rt, "grant_type": "refresh_token"})
+    access = t["access_token"]
+
+    lines = [l.strip() for l in caption.splitlines() if l.strip()]
+    title = lines[0] if lines else "The Odd Archive"
+    for ch in "<>":
+        title = title.replace(ch, "")
+    title = (title[:88].rstrip() + " #Shorts") if "#shorts" not in title.lower() else title[:100]
+    desc = caption.replace("<", "").replace(">", "")[:4900]
+    tags = [w.lstrip("#") for w in caption.split() if w.startswith("#") and len(w) > 1][:10]
+    meta = {"snippet": {"title": title, "description": desc, "tags": tags + ["history", "shorts"],
+                        "categoryId": "27"},
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False,
+                       "embeddable": True}}
+    size = os.path.getsize(video_path)
+    req = urllib.request.Request(
+        "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+        data=json.dumps(meta).encode(), method="POST", headers={
+            "Authorization": f"Bearer {access}", "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            up = r.headers["Location"]
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"YouTube upload start -> {e.code}: {e.read().decode()[:400]}")
+    with open(video_path, "rb") as f:
+        data = f.read()
+    req = urllib.request.Request(up, data=data, method="PUT", headers={
+        "Content-Type": "video/mp4", "Content-Length": str(size)})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            vid = json.loads(r.read().decode()).get("id")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"YouTube upload -> {e.code}: {e.read().decode()[:400]}")
+    print(f"YouTube: published Short https://youtube.com/shorts/{vid}")
+
+
 if __name__ == "__main__":
     caption = open("out/caption.txt").read()
     errors = []
     for name, fn, arg in (("instagram", instagram, os.environ.get("VIDEO_URL", "")),
-                          ("tiktok", tiktok, os.environ.get("VIDEO_PATH", "out/video.mp4"))):
+                          ("tiktok", tiktok, os.environ.get("VIDEO_PATH", "out/video.mp4")),
+                          ("youtube", youtube, os.environ.get("VIDEO_PATH", "out/video.mp4"))):
         try:
-            fn(arg, caption) if name == "instagram" else fn(arg)
+            fn(arg) if name == "tiktok" else fn(arg, caption)
         except Exception as e:
             errors.append(f"{name}: {e}")
             print("ERROR", name, e)
