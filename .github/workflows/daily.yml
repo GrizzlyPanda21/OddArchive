@@ -118,7 +118,7 @@ jobs:
           echo "url=https://github.com/${{ github.repository }}/releases/download/$TAG/video.mp4" >> "$GITHUB_OUTPUT"
           echo "Video: https://github.com/${{ github.repository }}/releases/download/$TAG/video.mp4" >> "$GITHUB_STEP_SUMMARY"
           # tidy: keep only the 10 newest video releases
-          gh release list --limit 100 --json tagName -q '.[].tagName' | grep -E '^(video|preview)-' | sort -r | tail -n +11 | \
+          gh release list --limit 100 --json tagName -q '.[].tagName' | grep -E '^(video|preview)-' | sort -r | tail -n +21 | \
             xargs -r -I{} gh release delete {} --yes --cleanup-tag
 
       - name: Post
@@ -135,6 +135,7 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           YOUTUBE_ON: ${{ vars.YOUTUBE_ON }}
+          TIKTOK_MODE: ${{ vars.TIKTOK_MODE }}
         run: python publish.py
 
       - name: Save refreshed tokens
