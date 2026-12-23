@@ -20,7 +20,6 @@ import time
 import urllib.parse
 import urllib.request
 
-GRAPH = os.environ.get("IG_GRAPH", "https://graph.instagram.com/v23.0")
 
 
 def http(method, url, data=None, headers=None, raw=None):
@@ -36,26 +35,37 @@ def http(method, url, data=None, headers=None, raw=None):
 
 # ---------------- Instagram ----------------
 def instagram(video_url, caption):
-    uid, tok = os.environ.get("IG_USER_ID"), os.environ.get("IG_ACCESS_TOKEN")
+    uid = (os.environ.get("IG_USER_ID") or "").strip()
+    tok = (os.environ.get("IG_ACCESS_TOKEN") or "").strip().strip('"').strip("'")
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip()
     if not (uid and tok):
         print("Instagram: not set up yet, skipped")
         return
-    # keep the 60-day token alive (refresh is allowed once it is 24h+ old)
-    try:
-        r = http("GET", "https://graph.instagram.com/refresh_access_token?" + urllib.parse.urlencode(
-            {"grant_type": "ig_refresh_token", "access_token": tok}))
-        if r.get("access_token") and r["access_token"] != tok:
-            tok = r["access_token"]
-            open("out/new_ig_token.txt", "w").write(tok)
-    except Exception as e:
-        print("Instagram token refresh skipped:", e)
+    # Instagram Login tokens start with IG; tokens from Meta's Unified/Facebook
+    # login start with EA and only work on graph.facebook.com.
+    fb_style = tok.startswith("EA")
+    graph = os.environ.get("IG_GRAPH") or (
+        "https://graph.facebook.com/v23.0" if fb_style else "https://graph.instagram.com/v23.0")
+    print(f"Instagram: token type {'Facebook-style' if fb_style else 'Instagram'}, length {len(tok)}")
+    if not fb_style:
+        # keep the 60-day token alive (refresh is allowed once it is 24h+ old)
+        try:
+            r = http("GET", "https://graph.instagram.com/refresh_access_token?" + urllib.parse.urlencode(
+                {"grant_type": "ig_refresh_token", "access_token": tok}))
+            if r.get("access_token") and r["access_token"] != tok:
+                tok = r["access_token"]
+                open("out/new_ig_token.txt", "w").write(tok)
+        except Exception as e:
+            print("Instagram token refresh skipped:", e)
 
-    c = http("POST", f"{GRAPH}/{uid}/media", {
+    c = http("POST", f"{graph}/{uid}/media", {
         "media_type": "REELS", "video_url": video_url, "caption": caption,
         "share_to_feed": "true", "access_token": tok})
     cid = c["id"]
     for _ in range(40):  # up to ~10 minutes of processing
-        st = http("GET", f"{GRAPH}/{cid}?fields=status_code,status&access_token={tok}")
+        st = http("GET", f"{graph}/{cid}?" + urllib.parse.urlencode(
+            {"fields": "status_code,status", "access_token": tok}))
         code = st.get("status_code")
         if code == "FINISHED":
             break
@@ -64,7 +74,7 @@ def instagram(video_url, caption):
         time.sleep(15)
     else:
         raise RuntimeError("Instagram processing timed out")
-    p = http("POST", f"{GRAPH}/{uid}/media_publish", {"creation_id": cid, "access_token": tok})
+    p = http("POST", f"{graph}/{uid}/media_publish", {"creation_id": cid, "access_token": tok})
     print("Instagram: published reel", p.get("id"))
 
 
