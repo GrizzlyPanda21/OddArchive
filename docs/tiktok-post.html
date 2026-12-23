@@ -40,6 +40,7 @@ button.small{background:transparent;color:var(--gold);border:1px solid var(--gol
 <body><main>
 <nav><a href="index.html">Home</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav>
 <h1>Post to TikTok</h1>
+<p class="muted"><a href="https://www.tiktok.com/v2/auth/authorize/?client_key=sbawe13hzi32yo4dih&amp;scope=user.info.basic,video.upload,video.publish&amp;response_type=code&amp;redirect_uri=https%3A%2F%2Fgrizzlypanda21.github.io%2FOddArchive%2Ftiktok-callback.html&amp;state=oa">Connect your TikTok account</a></p>
 <p class="muted">The Odd Archive's own posting page. Pick a finished video, review it, choose your settings and post it to your TikTok account. Nothing is sent to TikTok until you tap <b>Post to TikTok</b>.</p>
 
 <div class="card hidden" id="setup">
@@ -52,6 +53,7 @@ button.small{background:transparent;color:var(--gold);border:1px solid var(--gol
 <div class="card hidden" id="acct">
   <div class="who"><img id="av" alt=""><div><div class="muted">Posting to TikTok account</div><b id="nick"></b> <span class="muted" id="uname"></span></div></div>
   <div id="acctMsg"></div>
+  <p class="muted" style="margin:10px 0 0">Wrong account or need to reconnect? <a href="https://www.tiktok.com/v2/auth/authorize/?client_key=sbawe13hzi32yo4dih&amp;scope=user.info.basic,video.upload,video.publish&amp;response_type=code&amp;redirect_uri=https%3A%2F%2Fgrizzlypanda21.github.io%2FOddArchive%2Ftiktok-callback.html&amp;state=oa">Connect TikTok</a></p>
 </div>
 <div class="card" id="loading"><span class="spin"></span><span id="loadMsg">Loading…</span></div>
 
