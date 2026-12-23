@@ -1,0 +1,54 @@
+name: TikTok post
+
+# Started by the one-tap posting page (docs/tiktok-post.html).
+# action=info  -> reads your TikTok creator info for the page
+# action=post  -> posts the video you approved on the page
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "info or post"
+        required: true
+        default: info
+      nonce:
+        description: "Request id from the page"
+        required: true
+      request:
+        description: "Post details from the page (JSON)"
+        required: false
+        default: "{}"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tiktok-token
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Talk to TikTok
+        env:
+          ACTION: ${{ inputs.action }}
+          NONCE: ${{ inputs.nonce }}
+          REQ: ${{ inputs.request }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$ACTION" in info|post) ;; *) echo "unknown action"; exit 1;; esac
+          python3 tiktok_post.py "$ACTION"
+
+      - name: Save refreshed token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] && [ -f out/new_tiktok_refresh.txt ] && gh secret set TIKTOK_REFRESH_TOKEN < out/new_tiktok_refresh.txt || true
