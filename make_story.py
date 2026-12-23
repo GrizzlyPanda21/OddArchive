@@ -386,6 +386,44 @@ def pick_pictures(cand, slides):
     return chosen
 
 
+JUDGE_PROMPT = """You are the editor of "The Odd Archive", a TikTok/Instagram page of weird true history. Score each script below from 1 to 10 on:
+- odd: how strange, surprising or "wait, WHAT?" the story itself is
+- twist: how strong the turn or payoff near the end is (a reveal, irony, or unexpected outcome)
+- hook: how hard the first slide makes it to scroll past
+Be tough: an ordinary historical fact with no surprise scores 3 or less on odd.
+
+Return ONLY JSON: {"scores":[{"n": <script number>, "odd": 0, "twist": 0, "hook": 0}, ...]}
+
+SCRIPTS:
+"""
+
+
+def judge(scripts):
+    """Ask Claude to grade the scripts; returns a score per script (higher is better)."""
+    if len(scripts) < 2:
+        return [0] * len(scripts)
+    key = os.environ["ANTHROPIC_API_KEY"]
+    text = "\n\n".join(f"{i}. " + " / ".join(sc["slides"]) for i, sc in enumerate(scripts))
+    body = json.dumps({"model": MODEL, "max_tokens": 2000,
+                       "messages": [{"role": "user", "content": JUDGE_PROMPT + text}]}).encode()
+    try:
+        res = get_json("https://api.anthropic.com/v1/messages", data=body, headers={
+            "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        out = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+        rows = json.loads(re.search(r"\{.*\}", out, re.S).group(0))["scores"]
+    except Exception as e:
+        print("judge failed, keeping Claude's order:", e)
+        return [0] * len(scripts)
+    score = [0.0] * len(scripts)
+    for r in rows:
+        try:
+            i = int(r["n"])
+            score[i] = 1.2 * float(r.get("odd", 0)) + float(r.get("twist", 0)) + 0.8 * float(r.get("hook", 0))
+        except (KeyError, ValueError, IndexError, TypeError):
+            pass
+    return score
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs("state", exist_ok=True)
@@ -402,6 +440,7 @@ def main():
         scripts = ask_claude(cands)
     print(f"{len(cands)} candidate events, {len(scripts)} scripts from Claude")
 
+    good = []
     for sc in scripts:
         try:
             cand = by_id.get(int(str(sc.get("id")).strip()))
@@ -414,6 +453,13 @@ def main():
         if not ok:
             print(f"Rejected '{cand['article']}': {why}")
             continue
+        good.append((sc, cand))
+    if good:
+        scores = judge([sc for sc, _ in good])
+        for (sc, cand), sco in zip(good, scores):
+            print(f"Editor score {sco:.1f}: {cand['article']} | hook: {sc['slides'][0]}")
+        good = [g for _, g in sorted(zip(scores, good), key=lambda x: -x[0])]
+    for sc, cand in good:
         outro = "Follow for more history that sounds fake, but isn't."
         slides = sc["slides"] + [outro]
         pictures = pick_pictures(cand, sc["slides"])
