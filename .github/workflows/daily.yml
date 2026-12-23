@@ -1,10 +1,11 @@
 name: Daily video
 
 on:
-  schedule:                  # 3 posts a day, New York time (cron is in UTC)
+  schedule:                  # 4 posts a day, New York time (cron is in UTC)
     - cron: "47 16 * * *"   # 11:47 am
     - cron: "13 21 * * *"   # 4:13 pm (Hidden History)
     - cron: "37 0 * * *"    # 7:37 pm
+    - cron: "43 2 * * *"    # 9:43 pm (After Dark: witchcraft, magic, creepy true stories)
   workflow_dispatch:         # "Run workflow" button for a manual run
     inputs:
       post:
@@ -17,6 +18,10 @@ on:
         default: false
       hidden_history:
         description: "Hidden History video (Black pioneers & inventors, secret histories)"
+        type: boolean
+        default: false
+      after_dark:
+        description: "After Dark video (witchcraft, magic, creepy true stories)"
         type: boolean
         default: false
 
@@ -36,8 +41,8 @@ jobs:
       KOKORO_VOICES: voices/voices-v1.0.bin
       POST: ${{ github.event_name == 'schedule' || inputs.post }}
       TZ: America/New_York   # "on this day" uses the New York date
-      # 4:13 pm is the daily Hidden History slot
-      THEME: ${{ (github.event.schedule == '13 21 * * *' || inputs.hidden_history) && 'hidden' || '' }}
+      # 4:13 pm is the daily Hidden History slot, 9:43 pm is After Dark
+      THEME: ${{ (github.event.schedule == '13 21 * * *' || inputs.hidden_history) && 'hidden' || ((github.event.schedule == '43 2 * * *' || inputs.after_dark) && 'occult' || '') }}
     steps:
       - uses: actions/checkout@v4
 
