@@ -5,7 +5,12 @@ on:
     - cron: "47 16 * * *"   # 11:47 am
     - cron: "13 21 * * *"   # 4:13 pm
     - cron: "37 0 * * *"    # 7:37 pm
-  workflow_dispatch: {}      # "Run workflow" button for a manual run
+  workflow_dispatch:         # "Run workflow" button for a manual run
+    inputs:
+      post:
+        description: "Post to Instagram/TikTok (untick for a preview video only)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write            # save state/posted.json and create the video release
@@ -17,7 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      VOICE: en_US-ryan-high
+      VOICE: af_bella          # Kokoro voice: af_bella, af_heart, am_puck, am_michael ...
+      VOICE_SPEED: "1.08"
+      KOKORO_MODEL: voices/kokoro-v1.0.onnx
+      KOKORO_VOICES: voices/voices-v1.0.bin
+      POST: ${{ github.event_name == 'schedule' || inputs.post }}
       TZ: America/New_York   # "on this day" uses the New York date
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +42,7 @@ jobs:
             echo "apt attempt $i stalled, retrying"; sleep 10
           done
           command -v ffmpeg
-          pip install -q numpy opencv-python-headless pillow piper-tts
+          pip install -q numpy opencv-python-headless pillow kokoro-onnx soundfile
           mkdir -p fonts
           curl -sSL -o fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf
           curl -sSL -o fonts/CrimsonText-Bold.ttf https://github.com/google/fonts/raw/main/ofl/crimsontext/CrimsonText-Bold.ttf
@@ -42,27 +51,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: voices
-          key: piper-${{ env.VOICE }}
+          key: kokoro-v1.0
 
       - name: Get narrator voice
         run: |
           mkdir -p voices
-          B=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high
-          [ -f voices/$VOICE.onnx ] || curl -sSL -o voices/$VOICE.onnx $B/$VOICE.onnx
-          [ -f voices/$VOICE.onnx.json ] || curl -sSL -o voices/$VOICE.onnx.json $B/$VOICE.onnx.json
+          for f in kokoro-v1.0.onnx voices-v1.0.bin; do
+            [ -s voices/$f ] || curl -fsSL -o voices/$f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f \
+              || curl -fsSL -o voices/$f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$f
+          done
+          ls -la voices
 
       - name: Write today's story
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
         run: python make_story.py
 
       - name: Narrate
-        run: python -m piper -m voices/$VOICE.onnx -f out/voice.wav --sentence-silence 0.35 < out/narration.txt
+        run: python narrate.py out/story.json out/voice.wav
 
       - name: Render video
-        run: |
-          BG=$(python -c "import json;print(json.load(open('out/meta.json'))['background'] or '-')")
-          FONT_DIR=fonts python render.py out/story.json out/video.mp4 "$BG" out/voice.wav
+        run: FONT_DIR=fonts python render.py out/story.json out/video.mp4 out/voice.wav
 
       - name: Keep a copy (download from the run page)
         uses: actions/upload-artifact@v4
@@ -78,14 +88,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=video-$(date -u +%Y%m%d-%H%M)
+          TAG=$([ "$POST" = "true" ] && echo video || echo preview)-$(date -u +%Y%m%d-%H%M)
           gh release create "$TAG" out/video.mp4 --title "$TAG" --notes-file out/caption.txt --latest=false
           echo "url=https://github.com/${{ github.repository }}/releases/download/$TAG/video.mp4" >> "$GITHUB_OUTPUT"
+          echo "Video: https://github.com/${{ github.repository }}/releases/download/$TAG/video.mp4" >> "$GITHUB_STEP_SUMMARY"
           # tidy: keep only the 10 newest video releases
-          gh release list --limit 100 --json tagName -q '.[].tagName' | grep '^video-' | sort -r | tail -n +11 | \
+          gh release list --limit 100 --json tagName -q '.[].tagName' | grep -E '^(video|preview)-' | sort -r | tail -n +11 | \
             xargs -r -I{} gh release delete {} --yes --cleanup-tag
 
       - name: Post
+        if: env.POST == 'true'
         env:
           VIDEO_PATH: out/video.mp4
           VIDEO_URL: ${{ steps.host.outputs.url }}
@@ -106,7 +118,7 @@ jobs:
           [ -f out/new_tiktok_refresh.txt ] && gh secret set TIKTOK_REFRESH_TOKEN < out/new_tiktok_refresh.txt || true
 
       - name: Remember what was posted
-        if: always()
+        if: always() && env.POST == 'true'
         run: |
           git config user.name "odd-archive-bot"
           git config user.email "odd-archive-bot@users.noreply.github.com"
