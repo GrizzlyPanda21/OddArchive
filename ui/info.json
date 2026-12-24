@@ -1,6 +1,20 @@
 {
- "nonce": "my1q62yqjorgcy",
- "ok": false,
- "time": 1798126641,
- "error": "TikTok refused the saved login: invalid_grant Refresh token is invalid or expired."
+ "nonce": "check-prod-1",
+ "ok": true,
+ "time": 1798126765,
+ "scope": "video.publish,video.upload,user.info.basic",
+ "info": {
+  "stitch_disabled": false,
+  "comment_disabled": false,
+  "creator_avatar_url": "https://p16-common-sign.tiktokcdn-us.com/tos-useast5-avt-0068-tx/10ec3455b8a113298b4f21f1a88558e0~tplv-tiktokx-cropcenter:168:168.webp?dr=9638&refresh_token=293513f6&x-expires=1798297200&x-signature=CtP87GIgWBBhg8U5hTQvJBzejp8%3D&t=4d5b0474&ps=13740610&shp=a5d48078&shcp=bbadf38d&idc=useast5",
+  "creator_nickname": "theoddarchives.daily",
+  "creator_username": "theoddarchives.da",
+  "duet_disabled": false,
+  "max_video_post_duration_sec": 3600,
+  "privacy_level_options": [
+   "PUBLIC_TO_EVERYONE",
+   "MUTUAL_FOLLOW_FRIENDS",
+   "SELF_ONLY"
+  ]
+ }
 }
