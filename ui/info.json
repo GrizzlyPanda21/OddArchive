@@ -1,20 +1,6 @@
 {
- "nonce": "my0ixwoldf0b6o",
- "ok": true,
- "time": 1798054037,
- "scope": "user.info.basic,video.publish,video.upload",
- "info": {
-  "privacy_level_options": [
-   "FOLLOWER_OF_CREATOR",
-   "MUTUAL_FOLLOW_FRIENDS",
-   "SELF_ONLY"
-  ],
-  "stitch_disabled": true,
-  "comment_disabled": false,
-  "creator_avatar_url": "https://p16-common-sign.tiktokcdn-us.com/tos-useast5-avt-0068-tx/10ec3455b8a113298b4f21f1a88558e0~tplv-tiktokx-cropcenter:168:168.webp?dr=9638&refresh_token=771af302&x-expires=1798225200&x-signature=grvTy47%2BPuYpBLHloCOvDRIMJb4%3D&t=4d5b0474&ps=13740610&shp=a5d48078&shcp=bbadf38d&idc=useast5",
-  "creator_nickname": "theoddarchives.daily",
-  "creator_username": "theoddarchives.da",
-  "duet_disabled": true,
-  "max_video_post_duration_sec": 600
- }
+ "nonce": "my1pwzc51alg5x",
+ "ok": false,
+ "time": 1798126217,
+ "error": "TikTok refused the saved login: invalid_client Client key or secret is incorrect."
 }
