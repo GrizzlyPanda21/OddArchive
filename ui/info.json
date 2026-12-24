@@ -1,6 +1,6 @@
 {
- "nonce": "my1pyv5gbbjezk",
+ "nonce": "my1q62yqjorgcy",
  "ok": false,
- "time": 1798126315,
- "error": "TikTok refused the saved login: invalid_client Client key or secret is incorrect."
+ "time": 1798126641,
+ "error": "TikTok refused the saved login: invalid_grant Refresh token is invalid or expired."
 }
