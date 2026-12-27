@@ -1,7 +1,6 @@
 {
  "nonce": "my62wwh9t69a0x",
- "state": "working",
- "message": "Sending the video to TikTok...",
- "time": 1798389917,
- "tag": "video-20261224-1444"
+ "state": "failed",
+ "message": "TikTok said: unaudited_client_can_only_post_to_private_accounts - Please review our integration guidelines at https://developers.tiktok.com/doc/content-sharing-guidelines/",
+ "time": 1798389919
 }
