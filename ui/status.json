@@ -1,6 +1,7 @@
 {
- "nonce": "mya3yny21s5q4i",
- "state": "failed",
- "message": "TikTok said: unaudited_client_can_only_post_to_private_accounts - Please review our integration guidelines at https://developers.tiktok.com/doc/content-sharing-guidelines/",
- "time": 1798633549
+ "nonce": "mya4l7c7v3gb51",
+ "state": "working",
+ "message": "Checking your TikTok account...",
+ "time": 1798634590,
+ "tag": "video-20261226-0328"
 }
